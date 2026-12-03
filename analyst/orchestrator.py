@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
@@ -57,11 +58,21 @@ from analyst.state import FAILED as TASK_FAILED
 from analyst.state import RUNNING as TASK_RUNNING
 from analyst.task_agent import TaskAgentEngine
 from config import AnalystConfig
+from infrastructure.database_pg import get_user_by_username
 from services.analysis_brief_service import get_brief, mark_brief_consumed
 from services.analysis_report_service import save_report
+from usage.recording import record_run_token_consumption
 from utils.logging_config import reset_request_context, set_request_context
 
 logger = logging.getLogger(__name__)
+
+# The Usage service literal of an analysis run, whatever started it
+# (/start-analysis, or the interviewer's approval).
+_USAGE_SERVICE = "/analysis-run"
+
+# The token labels run on the report model; every other one (the tasks and
+# the charts) on the task model.
+_REPORT_MODEL_LABELS = ("plan", "report")
 
 # Errors that retrying cannot fix: the agent judged the task impossible, or
 # nothing could be built at all.
@@ -149,6 +160,7 @@ class Orchestrator:
         self.chart_agent: Optional[dict[str, Any]] = None
         self.report_agent: Optional[dict[str, Any]] = None
         self.started_at = _now()
+        self._started = time.time()
 
     # --- entry point ---
 
@@ -194,6 +206,9 @@ class Orchestrator:
             logger.exception("event=analyst_run_failed run_id=%s", run.run_id)
             self._finish(FAILED, "The analysis failed because of an internal error.")
         finally:
+            # Whatever the outcome, cancellation included; while the run id is
+            # still the ambient request id the Usage rows carry.
+            self._record_usage()
             reset_request_context(context)
 
     # --- phases ---
@@ -437,6 +452,66 @@ class Orchestrator:
         total["input"] += int(usage.get("input", 0))
         total["output"] += int(usage.get("output", 0))
 
+    def _model_of(self, label: str) -> tuple[str, str]:
+        """(provider, model) the agent counted under `label` runs on."""
+        if label in _REPORT_MODEL_LABELS:
+            return self.config.report_provider, self.config.report_model
+        return self.config.provider, self.config.model
+
+    def _record_usage(self) -> None:
+        """
+        Record the run's provider consumption: one Usage row per model, with
+        the tokens of every agent on it and the run's duration. Never raises:
+        accounting must not change how a run ends.
+        """
+        run = self.run
+        try:
+            by_model: dict[tuple[str, str], dict[str, int]] = {}
+            for label, usage in self.tokens.items():
+                total = by_model.setdefault(self._model_of(label), {"input": 0, "output": 0})
+                total["input"] += usage["input"]
+                total["output"] += usage["output"]
+            # A model that consumed nothing (no agent ran on it) records no row.
+            by_model = {pair: t for pair, t in by_model.items() if t["input"] > 0 or t["output"] > 0}
+
+            db_log_ok = False
+            if by_model:
+                try:
+                    user = get_user_by_username(run.user_email)
+                except Exception as exc:
+                    logger.warning(
+                        "event=analyst_usage_user_lookup_failed run_id=%s error_type=%s",
+                        run.run_id,
+                        type(exc).__name__,
+                    )
+                    user = None
+
+                user_id = user.get("id") if user else None
+                if isinstance(user_id, int):
+                    duration_ms = int((time.time() - self._started) * 1000)
+                    db_log_ok = all([
+                        record_run_token_consumption(
+                            user_id=user_id,
+                            provider=provider,
+                            model=model,
+                            service=_USAGE_SERVICE,
+                            token_input=total["input"],
+                            token_output=total["output"],
+                            duration_ms=duration_ms,
+                        )
+                        for (provider, model), total in by_model.items()
+                    ])
+
+            logger.info(
+                "event=analyst_usage_recorded run_id=%s status=%s rows=%s db_log_ok=%s",
+                run.run_id,
+                run.status,
+                len(by_model),
+                db_log_ok,
+            )
+        except Exception:
+            logger.exception("event=analyst_usage_failed run_id=%s", run.run_id)
+
     def _metrics(self) -> dict[str, Any]:
         assert self.state is not None
         if self.state.metrics is not None:
@@ -469,10 +544,7 @@ class Orchestrator:
             "report_agent": self.report_agent,
             "tokens": self.tokens,
             "models": {
-                "plan": self.config.report_model,
-                "tasks": self.config.model,
-                "charts": self.config.model,
-                "report": self.config.report_model,
+                label: self._model_of(label)[1] for label in ("plan", "tasks", "charts", "report")
             },
         }
         save_report(

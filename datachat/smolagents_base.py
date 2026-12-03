@@ -221,5 +221,28 @@ class SmolagentsEngineBase:
         except Exception as e:
             return None, str(e)
 
+    def _token_usage(self, run_result: Any) -> dict[str, int]:
+        """
+        Tokens of the last run, as {"input", "output"}; {} when unknown.
+
+        A finished run reports them on its result. A run that raised (an
+        interrupted or failed one) has no result, but it did call the model:
+        smolagents' monitor, reset at each run and updated at every step,
+        still holds what it consumed until then.
+        """
+        if run_result is not None:
+            usage = getattr(run_result, "token_usage", None)
+        else:
+            try:
+                usage = self._agent.monitor.get_total_token_counts() if self._agent is not None else None
+            except Exception:
+                usage = None
+
+        input_tokens = getattr(usage, "input_tokens", None)
+        output_tokens = getattr(usage, "output_tokens", None)
+        if not all(isinstance(n, int) and not isinstance(n, bool) for n in (input_tokens, output_tokens)):
+            return {}
+        return {"input": input_tokens, "output": output_tokens}
+
     def close(self) -> None:
         """Release per-session resources; none by default."""
