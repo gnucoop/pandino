@@ -426,6 +426,8 @@ _MIGRATED_TOKEN_ADOPTERS = (
     ("rag.py", "agentchat"),
     ("documents.py", "compare_docs"),
     ("datachat.py", "dataChat"),
+    # /analysis-interview records through a helper shared by its Q/A turns.
+    ("interviewer.py", "_record_usage"),
 )
 
 

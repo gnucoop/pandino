@@ -285,6 +285,29 @@ def test_a_crashed_run_is_an_error(state):
     assert "model unavailable" in result["message"]
 
 
+def test_an_interrupted_run_keeps_the_tokens_it_consumed(state):
+    # A cancelled run is interrupted mid-way: smolagents raises, but its
+    # monitor still holds what the steps so far consumed.
+    engine, _ = build_task(state)
+    engine._agent.run.side_effect = RuntimeError("Agent interrupted.")
+    engine._agent.monitor.get_total_token_counts.return_value = SimpleNamespace(
+        input_tokens=70, output_tokens=7
+    )
+
+    assert engine.run()["code"] == "RUN_FAILED"
+    assert engine.token_usage == {"input": 70, "output": 7}
+
+
+def test_unknown_token_counts_are_not_made_up(state):
+    engine, _ = build_task(state)
+    engine._agent.run.side_effect = RuntimeError("model unavailable")
+
+    engine.run()
+
+    # The monitor of a mocked agent reports no real counts.
+    assert engine.token_usage == {}
+
+
 # ---------------------------------------------------------------------------
 # Report agent
 # ---------------------------------------------------------------------------

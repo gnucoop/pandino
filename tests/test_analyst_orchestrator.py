@@ -20,6 +20,7 @@ from analyst.plan import plan_from_brief
 from analyst.run import AnalysisRun
 from tests.analyst_helpers import COLUMNS, make_config, valid_brief
 from tests.fake_sql_datasource import FakeDatasource
+from utils.logging_config import get_request_id
 
 DONE = {"kind": "task_done", "summary": "ok"}
 
@@ -50,6 +51,17 @@ def environment(monkeypatch):
         lambda: FakeDatasource(tables=["orders"], columns=COLUMNS),
     )
     monkeypatch.setattr(orchestrator, "mark_brief_consumed", lambda brief_id: env["consumed"].append(brief_id))
+
+    # Usage accounting: the user row and every recorded row, with the ambient
+    # request id at the time of recording.
+    env.update(user={"id": 9}, usage=[], usage_ok=True)
+    monkeypatch.setattr(orchestrator, "get_user_by_username", lambda email: env["user"])
+
+    def record_run_token_consumption(**row):
+        env["usage"].append({**row, "request_id": get_request_id()})
+        return env["usage_ok"]
+
+    monkeypatch.setattr(orchestrator, "record_run_token_consumption", record_run_token_consumption)
     yield env
     loader.invalidate_snapshot()
 
@@ -148,11 +160,11 @@ class FailingReportEngine:
 
 def execute(
     task_behaviour=succeed, report=SavingReportEngine, retries=1, run=None,
-    planner=None, charts=SavingChartEngine,
+    planner=None, charts=SavingChartEngine, config=None,
 ):
     run = run or make_run()
     engine = task_engine(task_behaviour)
-    config = make_config(task_retries=retries)
+    config = config or make_config(task_retries=retries)
     Orchestrator(
         run, config,
         planner_engine=planner or planner_engine(),
@@ -477,6 +489,117 @@ def test_a_cancelled_run_stops_between_tasks(environment):
     assert run.status == "cancelled"
     assert events(run)[-1] == "run_cancelled"
     assert environment["consumed"] == []
+
+
+# ---------------------------------------------------------------------------
+# Usage accounting
+# ---------------------------------------------------------------------------
+
+
+def _usage_by_model(environment):
+    return {row["model"]: (row["token_input"], row["token_output"]) for row in environment["usage"]}
+
+
+def _task_model_tokens():
+    """The tokens metadata counts on the task model: every label but plan and report."""
+    tokens = [t for label, t in metadata()["tokens"].items() if label not in ("plan", "report")]
+    return sum(t["input"] for t in tokens), sum(t["output"] for t in tokens)
+
+
+def test_a_run_records_one_usage_row_per_model(environment):
+    run, _ = execute()
+
+    assert run.status == "completed"
+    # Planner (30/3) and report (50/5) on the report model; tasks and charts on the task model.
+    assert _usage_by_model(environment) == {
+        "report/model": (80, 8),
+        "task/model": _task_model_tokens(),
+    }
+    for row in environment["usage"]:
+        assert row["user_id"] == 9
+        assert row["provider"] == "Deepinfra"
+        assert row["service"] == "/start-analysis"
+        assert isinstance(row["duration_ms"], int) and row["duration_ms"] >= 0
+
+
+def test_a_run_on_one_model_records_a_single_row(environment):
+    config = make_config(report_provider="Deepinfra", report_model="task/model")
+
+    execute(config=config)
+
+    task_input, task_output = _task_model_tokens()
+    assert _usage_by_model(environment) == {"task/model": (task_input + 80, task_output + 8)}
+
+
+def test_the_usage_rows_carry_the_run_id_as_request_id(environment):
+    execute()
+
+    assert {row["request_id"] for row in environment["usage"]} == {"r1"}
+    # Bound for the run only.
+    assert get_request_id() == "-"
+
+
+def test_a_cancelled_run_records_its_usage_so_far(environment):
+    run = make_run()
+
+    def cancel_after_first(task, attempt):
+        run.cancel()
+        return succeed(task, attempt)
+
+    execute(cancel_after_first, run=run)
+
+    # The planner and the one task that ran; no charts, no report.
+    assert _usage_by_model(environment) == {"report/model": (30, 3), "task/model": (10, 1)}
+
+
+def test_a_failed_run_records_its_usage(environment):
+    def crash(task, attempt):
+        raise RuntimeError("bug")
+
+    run, _ = execute(crash)
+
+    assert run.status == "failed"
+    # The crashing task engine reported nothing; the planner's tokens remain.
+    assert _usage_by_model(environment) == {"report/model": (30, 3)}
+
+
+def test_a_run_that_consumed_nothing_records_no_row(environment):
+    environment["brief"] = None
+
+    run, _ = execute()
+
+    assert run.status == "failed"
+    assert environment["usage"] == []
+
+
+def test_an_accounting_failure_does_not_change_how_the_run_ends(environment):
+    environment["usage_ok"] = False
+
+    run, _ = execute()
+
+    assert run.status == "completed"
+    assert events(run)[-1] == "run_completed"
+
+
+def test_a_failed_user_lookup_skips_recording_only(environment, monkeypatch):
+    def broken_lookup(email):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(orchestrator, "get_user_by_username", broken_lookup)
+
+    run, _ = execute()
+
+    assert run.status == "completed"
+    assert environment["usage"] == []
+
+
+def test_an_unknown_user_records_no_usage(environment):
+    environment["user"] = None
+
+    run, _ = execute()
+
+    assert run.status == "completed"
+    assert environment["usage"] == []
 
 
 class _Step:
