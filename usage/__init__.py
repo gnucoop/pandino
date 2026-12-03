@@ -13,6 +13,8 @@ Stable surfaces
 Adopter surface — routes and services:
 
     usage.recording                 record_token_consumption,
+                                    record_additional_token_consumption,
+                                    record_run_token_consumption,
                                     record_resolved_consumption
     usage.attribution               attribute_usage_to_user,
                                     attribute_usage_to_policy,
