@@ -101,6 +101,12 @@ Recording is request-scoped: registration and attribution both read
 ``flask.g``. Called outside a request context, this operation degrades
 like any other runtime failure - one diagnostic, ``False`` - rather than
 raising.
+
+The exception is ``record_run_token_consumption``, made for background
+runs (an analysis run's thread): it registers nothing, writes the run's
+duration itself, and derives the source from the user's row, so it needs
+no request. Its ``request_id`` is the run's id, bound by the run as the
+ambient request id.
 """
 
 import logging
@@ -111,6 +117,7 @@ from infrastructure.database_pg import (
     get_user_by_username,
     log_token_usage,
     log_usage_with_resolved_cost,
+    update_usage_duration,
 )
 from utils.logging_config import get_request_id
 from usage.attribution_state import get_usage_attribution
@@ -121,6 +128,7 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "record_token_consumption",
     "record_additional_token_consumption",
+    "record_run_token_consumption",
     "record_resolved_consumption",
 ]
 
@@ -193,6 +201,15 @@ def _derive_source(user_id: int) -> "str | None":
     if attribution is not None and attribution.user_id == user_id:
         return attribution.source
 
+    return _source_from_user_row(user_id)
+
+
+def _source_from_user_row(user_id: int) -> "str | None":
+    """Path 2 of :func:`_derive_source`: the client on the user's persisted row.
+
+    Reads no request state, so it is also the whole derivation for a
+    background run, which has no attribution to consult.
+    """
     user = get_user_by_id(user_id)
     if not user:
         raise LookupError(f"no user row for user_id={user_id}")
@@ -221,12 +238,15 @@ def _persist_token_consumption(
     service: str,
     token_input: int,
     token_output: int,
+    derive_source: "Callable[[int], str | None]" = _derive_source,
 ) -> bool:
     """Validate, price and write one token Usage row, then ``register`` its id.
 
-    The persistence path shared by the primary and the additional token
-    writers; they differ only in which ``usage.request_state`` function
-    registers the new row id.
+    The persistence path shared by the primary, the additional and the run
+    token writers. The first two differ only in which
+    ``usage.request_state`` function registers the new row id; the run
+    writer, outside any request, finalizes the row's duration instead and
+    derives the source from the user's row alone.
     """
     # Validation runs before the fail-open guard, so misuse raises rather
     # than being absorbed as an accounting failure.
@@ -239,7 +259,7 @@ def _persist_token_consumption(
 
     try:
         request_id = get_request_id()
-        source = _derive_source(user_id)
+        source = derive_source(user_id)
 
         log_id = log_token_usage(
             user_id=user_id,
@@ -337,6 +357,44 @@ def record_additional_token_consumption(
         service=service,
         token_input=token_input,
         token_output=token_output,
+    )
+
+
+def record_run_token_consumption(
+    *,
+    user_id: int,
+    provider: str,
+    model: str,
+    service: str,
+    token_input: int,
+    token_output: int,
+    duration_ms: int,
+) -> bool:
+    """Record the token consumption of a background run, outside any request.
+
+    Same contract as :func:`record_token_consumption` - same validation,
+    pricing, derived ``request_id``/``source`` and fail-open ``bool`` - for
+    work that runs in its own thread, such as an analysis run. There is no
+    request whose end finalizes the row, so the run's own ``duration_ms`` is
+    written as soon as the row exists, in place of registration. The run
+    binds its id as the ambient request id, which is what the row carries.
+
+    :param duration_ms: wall time of the run, in milliseconds. ``0`` is valid.
+    """
+    duration_ms = _require_non_negative_int("duration_ms", duration_ms)
+
+    def finalize_duration(log_id: int) -> None:
+        update_usage_duration(log_id, duration_ms)
+
+    return _persist_token_consumption(
+        finalize_duration,
+        user_id=user_id,
+        provider=provider,
+        model=model,
+        service=service,
+        token_input=token_input,
+        token_output=token_output,
+        derive_source=_source_from_user_row,
     )
 
 
