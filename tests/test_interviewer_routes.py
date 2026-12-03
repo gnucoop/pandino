@@ -8,6 +8,7 @@ or declining ends the session. No database and no LLM are contacted — the engi
 scripted fake and every collaborator the routes reach for is patched.
 """
 
+import logging
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -26,15 +27,38 @@ HEADERS = {
 QUESTION = {"kind": "question", "text": "Why?", "topic": "goal"}
 DRAFT = {"kind": "brief_draft", "summary": "S", "brief": {"name": "B"}, "prompt_text": "P"}
 
+USER_ID = 7
+
+
+def _run_result(input_tokens=120, output_tokens=30):
+    """A smolagents RunResult stand-in, as far as serialize_runresult reads it."""
+    return SimpleNamespace(
+        steps=[],
+        timing=None,
+        output=None,
+        state="success",
+        token_usage=SimpleNamespace(
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            total_tokens=input_tokens + output_tokens,
+        ),
+    )
+
 
 class FakeEngine:
-    """Scripted stand-in for InterviewerEngine: returns queued results."""
+    """Scripted stand-in for InterviewerEngine: returns queued results.
+
+    Every scripted turn ran the model unless `traces` says otherwise: the
+    n-th turn exposes the n-th trace (None: no run, e.g. a run that raised).
+    """
 
     model = "some/model"
     provider = "Deepinfra"
 
-    def __init__(self, results=(), ready=True):
+    def __init__(self, results=(), ready=True, traces=None):
         self._results = list(results)
+        self._traces = list(traces) if traces is not None else None
+        self._last_trace = None
         self.is_ready = ready
         self.pending_draft = None
         self.transcript = [{"role": "user", "text": "hi"}]
@@ -44,9 +68,19 @@ class FakeEngine:
     def bootstrap(self, lang):
         return SimpleNamespace(suggested_questions_html=f"<h2>{lang}</h2>")
 
+    def get_last_trace(self):
+        return self._last_trace
+
     def _next(self, call):
         self.calls.append(call)
         result = self._results.pop(0)
+        if self._traces is not None:
+            run_result = self._traces.pop(0)
+        else:
+            run_result = _run_result()
+        self._last_trace = (
+            {"run_result": run_result, "duration_ms": 12.5} if run_result is not None else None
+        )
         if result["kind"] == "brief_draft":
             self.pending_draft = {k: result[k] for k in ("summary", "brief", "prompt_text")}
         return result
@@ -73,6 +107,7 @@ def _make_app() -> Flask:
         interviewer_token_cost=2,
         interviewer=SimpleNamespace(),
     )
+    app.config["DATACHAT_RUNTIME_LOGGER"] = logging.getLogger("datachat.runtime")
     app.register_blueprint(interviewer_route.interviewer_bp)
     return app
 
@@ -83,6 +118,21 @@ def env(monkeypatch):
     state = SimpleNamespace(
         spent=[], saved=[], analyses=[], engine=FakeEngine(), tokens=10,
         analysis=({"run_id": "run-1", "status": "queued"}, 200),
+        usage=[], audited=[], usage_ok=True,
+    )
+
+    def fake_record_token_consumption(**kwargs):
+        state.usage.append(kwargs)
+        return state.usage_ok
+
+    monkeypatch.setattr(
+        interviewer_route, "record_token_consumption", fake_record_token_consumption
+    )
+    monkeypatch.setattr(
+        interviewer_route, "get_user_by_username", lambda email: {"id": USER_ID}
+    )
+    monkeypatch.setattr(
+        interviewer_route, "log_runresult", lambda result, **kw: state.audited.append(kw)
     )
 
     monkeypatch.setattr(agent_manager, "activeEngines", {})
@@ -405,6 +455,156 @@ def test_a_datachat_session_is_not_an_interview(env):
     agent_manager.activeEngines[(agent_manager.DATACHAT, "key-123")] = FakeEngine()
 
     assert _turn(env, {"answer": "hi"}).status_code == 400
+
+
+# ---------------------------------------------------------------------------
+# Usage accounting
+# ---------------------------------------------------------------------------
+
+
+def test_starting_records_no_usage(env):
+    _start(env)
+
+    assert env.usage == []
+    assert env.audited == []
+
+
+def test_an_answer_turn_records_its_provider_consumption(started):
+    started.engine._results = [QUESTION]
+    started.engine._traces = [_run_result(input_tokens=120, output_tokens=30)]
+
+    response = _turn(started, {"answer": "revenue by country"})
+
+    assert response.status_code == 200
+    assert started.usage == [
+        {
+            "user_id": USER_ID,
+            "provider": "Deepinfra",
+            "model": "some/model",
+            "service": "/analysis-interview",
+            "token_input": 120,
+            "token_output": 30,
+        }
+    ]
+    assert len(started.audited) == 1
+    assert started.audited[0]["namespace"] == "interviewer"
+    assert started.audited[0]["question"] == "revenue by country"
+    assert started.audited[0]["extra"] == {
+        "channel": "interviewer",
+        "action": "answer",
+        "response_kind": "question",
+    }
+
+
+def test_a_revise_turn_records_its_provider_consumption(started):
+    started.engine._results = [DRAFT, QUESTION]
+    started.engine._traces = [_run_result(10, 1), _run_result(20, 2)]
+    _turn(started, {"answer": "a short report"})
+
+    _turn(started, {"action": "revise", "answer": "add a monthly split"})
+
+    assert [(u["token_input"], u["token_output"]) for u in started.usage] == [(10, 1), (20, 2)]
+    assert started.audited[-1]["extra"]["action"] == "revise"
+
+
+def test_an_engine_error_after_a_run_records_usage_but_spends_no_tokens(started):
+    # The answer was turned down, yet the provider was called and billed.
+    started.engine._results = [{"kind": "error", "message": "bad", "code": "INVALID_OUTPUT"}]
+
+    _turn(started, {"answer": "hi"})
+
+    assert len(started.usage) == 1
+    assert started.audited[0]["extra"]["response_kind"] == "error"
+    assert started.spent == []
+
+
+def test_a_turn_without_a_run_records_nothing(started):
+    started.engine._results = [{"kind": "error", "message": "boom", "code": "RUN_FAILED"}]
+    started.engine._traces = [None]
+
+    response = _turn(started, {"answer": "hi"})
+
+    assert response.status_code == 200
+    assert started.usage == []
+    assert started.audited == []
+
+
+@pytest.mark.parametrize("action", ["approve", "decline"])
+def test_deciding_on_a_draft_records_no_usage(started, action):
+    started.engine._results = [DRAFT]
+    _turn(started, {"answer": "a short report"})
+    started.usage.clear()
+    started.audited.clear()
+
+    assert _turn(started, {"action": action}).status_code == 200
+    assert started.usage == []
+    assert started.audited == []
+
+
+def test_an_accounting_failure_does_not_change_the_turn(started):
+    started.engine._results = [QUESTION]
+    started.usage_ok = False
+
+    response = _turn(started, {"answer": "revenue by country"})
+
+    assert response.status_code == 200
+    assert response.get_json()["response"]["type"] == "question"
+    assert started.spent == [-2]
+
+
+def test_a_failed_user_lookup_skips_recording_only(started, monkeypatch):
+    def broken_lookup(email):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(interviewer_route, "get_user_by_username", broken_lookup)
+    started.engine._results = [QUESTION]
+
+    response = _turn(started, {"answer": "revenue by country"})
+
+    assert response.status_code == 200
+    assert started.usage == []
+    assert len(started.audited) == 1
+    assert started.spent == [-2]
+
+
+def test_an_unknown_user_records_no_usage(started, monkeypatch):
+    monkeypatch.setattr(interviewer_route, "get_user_by_username", lambda email: None)
+    started.engine._results = [QUESTION]
+
+    assert _turn(started, {"answer": "revenue by country"}).status_code == 200
+    assert started.usage == []
+
+
+def test_a_turn_logs_its_lifecycle(started, caplog):
+    started.engine._results = [QUESTION]
+
+    with caplog.at_level(logging.INFO, logger="datachat.runtime"):
+        _turn(started, {"answer": "revenue by country"})
+
+    messages = [r.getMessage() for r in caplog.records if r.name == "datachat.runtime"]
+    assert any(m.startswith("interviewer_request_start ") for m in messages)
+    assert any(m.startswith("interviewer_engine_done ") for m in messages)
+    assert any(
+        m.startswith("interviewer_trace_status ") and "db_log_ok=True" in m for m in messages
+    )
+    end = [m for m in messages if m.startswith("interviewer_request_end ")]
+    assert len(end) == 1
+    assert "status=ok" in end[0] and "http_status=200" in end[0]
+
+
+def test_a_refused_turn_logs_its_error_code(started, caplog):
+    started.tokens = 0
+
+    with caplog.at_level(logging.INFO, logger="datachat.runtime"):
+        _turn(started, {"answer": "hi"})
+
+    end = [
+        r.getMessage()
+        for r in caplog.records
+        if r.getMessage().startswith("interviewer_request_end ")
+    ]
+    assert len(end) == 1
+    assert "status=error" in end[0] and "error_code=NOT_ENOUGH_TOKENS" in end[0]
 
 
 # ---------------------------------------------------------------------------

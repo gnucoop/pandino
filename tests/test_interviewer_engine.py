@@ -334,6 +334,60 @@ def test_a_failed_run_is_reported_not_raised(engine):
 
 
 # ---------------------------------------------------------------------------
+# Last run trace (usage accounting)
+# ---------------------------------------------------------------------------
+
+
+def test_there_is_no_trace_before_a_turn(engine):
+    assert engine.get_last_trace() is None
+
+
+def test_a_turn_exposes_its_run(engine):
+    script(engine, question("goal"))
+
+    engine.chat("revenue")
+
+    trace = engine.get_last_trace()
+    assert isinstance(trace["run_result"], _Run)
+    assert trace["run_result"].output == question("goal")
+    assert isinstance(trace["duration_ms"], float)
+
+
+def test_a_turned_down_answer_still_exposes_its_run(engine):
+    # The provider was called: its consumption must reach the accounting.
+    engine._agent.run.side_effect = None
+    engine._agent.run.return_value = _Run(draft())
+
+    assert engine.chat("just write the brief")["code"] == "INVALID_OUTPUT"
+    assert engine.get_last_trace()["run_result"] is engine._agent.run.return_value
+
+
+def test_a_failed_run_leaves_no_trace(engine):
+    script(engine, question("goal"))
+    engine.chat("revenue")
+    engine._agent.run.side_effect = RuntimeError("provider down")
+
+    engine.chat("targets")
+
+    assert engine.get_last_trace() is None
+
+
+def test_a_refused_answer_does_not_hand_back_the_previous_run(drafted):
+    assert drafted.get_last_trace() is not None
+
+    assert drafted.chat("Not quite, add the region")["code"] == "DRAFT_PENDING"
+    assert drafted.get_last_trace() is None
+
+
+def test_approval_runs_no_model_and_leaves_the_trace_alone(drafted):
+    trace_before = drafted.get_last_trace()
+
+    drafted.approve()
+
+    assert drafted.get_last_trace() == trace_before
+
+
+# ---------------------------------------------------------------------------
 # Minimum interview
 # ---------------------------------------------------------------------------
 
