@@ -23,19 +23,30 @@ starts analysing it in the background (routes.analyst follows the run). A user
 only ever sees their own briefs.
 """
 
-from typing import Any, Optional
+import logging
+import time
+from typing import Any, Callable, Optional
 
 from flask import Blueprint, Response, jsonify, request, current_app
 
 from infrastructure.agent_manager import getInterviewer, createInterviewer, deleteInterviewer
-from infrastructure.database_pg import edit_tokens, get_user_tokens
+from infrastructure.database_pg import edit_tokens, get_user_by_username, get_user_tokens
 from datachat.sql_datasource import get_datasource as get_sql_datasource
 from interviewer.engine_factory import create_interviewer_engine
 from services.analysis_brief_service import get_brief, list_briefs, save_approved_brief
 from analyst.service import start_analysis_payload
 from routes.utils import assert_valid_api_key, iso_timestamps
+from usage.recording import record_token_consumption
+from utils.agent_logging import log_runresult
+from utils.agent_serialization import serialize_runresult
+from utils.logging_config import get_request_id
 
 interviewer_bp = Blueprint("interviewer", __name__)
+
+logger = logging.getLogger(__name__)
+
+# The Usage service literal of an interview turn.
+_USAGE_SERVICE = "/analysis-interview"
 
 # Engine error codes that are the caller's fault or the server's, rather than
 # an interview turn that went wrong and can simply be retried.
@@ -92,15 +103,175 @@ def _to_response(result: dict[str, Any]) -> dict[str, Any]:
     return {"type": kind, "value": value}
 
 
-def _run_turn(user_email: str, turn) -> tuple[Response, int]:
+def _error_code_of(response: Response) -> Optional[str]:
+    """The error code a route response carries, at the top level or in an engine error."""
+    body = response.get_json(silent=True)
+    if not isinstance(body, dict):
+        return None
+    if body.get("code"):
+        return str(body["code"])
+    turn = body.get("response")
+    if isinstance(turn, dict) and turn.get("type") == "error":
+        return str((turn.get("value") or {}).get("code") or "ENGINE_ERROR")
+    if "error" in body:
+        return "REQUEST_ERROR"
+    return None
+
+
+def _log_request_end(
+    runtime_logger: logging.Logger,
+    request_id: str,
+    request_started: float,
+    http_status: int,
+    user_email: Optional[str],
+    action: Optional[str],
+    error_code: Optional[str],
+) -> None:
+    runtime_logger.info(
+        "interviewer_request_end request_id=%s status=%s http_status=%s duration_ms_total=%.2f user=%s action=%s error_code=%s",
+        request_id,
+        "error" if error_code else "ok",
+        http_status,
+        (time.time() - request_started) * 1000,
+        user_email or "none",
+        action or "none",
+        error_code or "none",
+    )
+
+
+def _record_usage(engine, user_email: str, trace_payload: dict[str, Any]) -> bool:
     """
-    Run one interview turn; tokens are spent only on a usable turn.
+    Record the turn's provider consumption as a Usage row.
+
+    Accounting is not a prerequisite of the turn: a failed user lookup skips
+    recording and leaves the response and the token debit untouched. Only the
+    exception type is named, never the username or the message.
+    """
+    try:
+        user = get_user_by_username(user_email)
+    except Exception as exc:
+        logger.warning(
+            "event=interviewer_usage_user_lookup_failed error_type=%s", type(exc).__name__
+        )
+        return False
+
+    user_id = user.get("id") if user else None
+    if not isinstance(user_id, int):
+        return False
+
+    # Absent token counts are serialized as None; a zero pair is a real
+    # observation and is recorded as one.
+    token_metrics = (trace_payload.get("metrics") or {}).get("token_usage") or {}
+    return record_token_consumption(
+        user_id=user_id,
+        provider=engine.provider,
+        model=engine.model,
+        service=_USAGE_SERVICE,
+        token_input=token_metrics.get("input") or 0,
+        token_output=token_metrics.get("output") or 0,
+    )
+
+
+def _record_turn_run(
+    engine,
+    user_email: str,
+    action: str,
+    answer: str,
+    result: dict[str, Any],
+    runtime_logger: logging.Logger,
+    request_id: str,
+) -> None:
+    """
+    Audit-log and account the turn's agent run, whatever the turn's outcome.
+
+    A run whose result is an error has still consumed provider tokens, so it
+    is recorded too; a turn that ran no model (or whose run raised) leaves no
+    trace and records nothing.
+    """
+    response_kind = result.get("kind") or "unknown"
+
+    trace = None
+    try:
+        trace = engine.get_last_trace()
+    except Exception as exc:
+        logger.warning("event=interviewer_trace_read_failed error_type=%s", type(exc).__name__)
+
+    trace_payload: Optional[dict[str, Any]] = None
+    if isinstance(trace, dict) and trace.get("run_result") is not None:
+        try:
+            trace_payload = serialize_runresult(trace["run_result"])
+            if isinstance(trace_payload.get("metrics"), dict):
+                trace_payload["metrics"]["duration_ms"] = trace.get("duration_ms")
+        except Exception as exc:
+            logger.error(
+                "event=interviewer_trace_serialize_failed error_type=%s", type(exc).__name__
+            )
+
+    structured_log_ok = False
+    db_log_ok = False
+    if trace_payload is not None:
+        try:
+            log_runresult(
+                trace["run_result"],
+                user=user_email,
+                namespace="interviewer",
+                language="N/A",
+                question=answer,
+                extra={
+                    "channel": "interviewer",
+                    "action": action,
+                    "response_kind": response_kind,
+                },
+            )
+            structured_log_ok = True
+        except Exception as exc:
+            logger.error(
+                "event=interviewer_structured_log_failed error_type=%s", type(exc).__name__
+            )
+
+        db_log_ok = _record_usage(engine, user_email, trace_payload)
+
+    runtime_logger.info(
+        "interviewer_trace_status request_id=%s user=%s action=%s trace_present=%s structured_log_ok=%s db_log_ok=%s",
+        request_id,
+        user_email,
+        action,
+        trace_payload is not None,
+        structured_log_ok,
+        db_log_ok,
+    )
+
+
+def _run_turn(
+    engine,
+    user_email: str,
+    action: str,
+    answer: str,
+    turn: Callable[[], dict[str, Any]],
+    runtime_logger: logging.Logger,
+    request_id: str,
+) -> tuple[Response, int]:
+    """
+    Run one interview turn; tokens are spent only on a usable turn, while the
+    provider consumption of any agent run is recorded.
 
     :param turn: callable running the turn on the engine and returning its result.
     """
     config = current_app.config["MAUI_CONFIG"]
 
+    engine_started = time.time()
     result = turn()
+    runtime_logger.info(
+        "interviewer_engine_done request_id=%s user=%s action=%s duration_ms=%.2f response_kind=%s",
+        request_id,
+        user_email,
+        action,
+        (time.time() - engine_started) * 1000,
+        result.get("kind") or "unknown",
+    )
+
+    _record_turn_run(engine, user_email, action, answer, result, runtime_logger, request_id)
+
     payload: dict[str, Any] = {"response": _to_response(result)}
 
     if result.get("kind") == "error":
@@ -176,28 +347,66 @@ def startAnalysisInterview() -> Response | tuple[Response, int]:
 @interviewer_bp.route("/analysis-interview", methods=["POST"])
 def analysisInterview() -> Response | tuple[Response, int]:
     config = current_app.config["MAUI_CONFIG"]
+    _logger = current_app.config["DATACHAT_RUNTIME_LOGGER"]
+
+    request_id = get_request_id()
+    request_started = time.time()
+
+    def end(
+        response: Response,
+        status: int,
+        action: Optional[str],
+        error_code: Optional[str] = None,
+    ) -> tuple[Response, int]:
+        _log_request_end(
+            _logger, request_id, request_started, status, user_email, action,
+            error_code or _error_code_of(response),
+        )
+        return response, status
 
     api_key, user_email, user_name = _read_headers()
     missing = _missing_header_response(api_key, user_email)
     if missing is not None:
-        return missing
+        return end(
+            *missing, None, "MISSING_API_KEY" if not api_key else "MISSING_USER_EMAIL"
+        )
 
     assert_valid_api_key(api_key, user_email)
 
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
-        return jsonify({"error": "Missing JSON body"}), 400
+        return end(jsonify({"error": "Missing JSON body"}), 400, None, "MISSING_JSON_BODY")
 
     answer = str(body.get("answer") or "").strip()
     action = body.get("action") or "answer"
     if action not in _ACTIONS:
-        return jsonify({"error": "action must be one of " + ", ".join(_ACTIONS)}), 400
+        return end(
+            jsonify({"error": "action must be one of " + ", ".join(_ACTIONS)}),
+            400,
+            None,
+            "INVALID_ACTION",
+        )
     if action == "answer" and not answer:
-        return jsonify({"error": "Missing answer string"}), 400
+        return end(jsonify({"error": "Missing answer string"}), 400, action, "MISSING_ANSWER")
 
     engine = getInterviewer(api_key)
+
+    _logger.info(
+        "interviewer_request_start request_id=%s user=%s action=%s engine=%s answer_len=%s",
+        request_id,
+        user_email,
+        action,
+        engine.__class__.__name__ if engine is not None else "none",
+        len(answer),
+    )
+
     if not engine:
-        return jsonify({"error": "Interviewer not active for this Api Key"}), 400
+        return end(
+            jsonify({"error": "Interviewer not active for this Api Key"}),
+            400,
+            action,
+            "INTERVIEWER_NOT_ACTIVE",
+        )
 
     if action in ("approve", "decline"):
         response, status = (
@@ -210,15 +419,25 @@ def analysisInterview() -> Response | tuple[Response, int]:
     else:
         not_enough = _not_enough_tokens_response(user_email, config.interviewer_token_cost)
         if not_enough is not None:
-            return not_enough
+            not_enough_code = (
+                "NOT_ENOUGH_TOKENS"
+                if "user_tokens" in (not_enough[0].get_json(silent=True) or {})
+                else "USER_TOKENS_NOT_FOUND"
+            )
+            return end(*not_enough, action, not_enough_code)
         response, status = _run_turn(
+            engine,
             user_email,
+            action,
+            answer,
             (lambda: engine.reject(answer or None))
             if action == "revise"
             else (lambda: engine.chat(answer)),
+            _logger,
+            request_id,
         )
 
-    return response, status
+    return end(response, status, action)
 
 
 def _no_pending_draft_response(verb: str) -> tuple[Response, int]:

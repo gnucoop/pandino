@@ -28,6 +28,7 @@ follow-up question has been answered, and until validate_brief() passes.
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from typing import Any, Optional, Tuple
 
@@ -127,6 +128,10 @@ class InterviewerEngine(SmolagentsEngineBase):
     lang: str = "ENG"
 
     _state: InterviewState = field(init=False, repr=False)
+
+    # The last agent run of a turn, for usage accounting (see get_last_trace).
+    _last_run_result: Any = field(default=None, init=False, repr=False)
+    _last_run_duration_ms: Optional[float] = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         # The state exists before the agent: record_finding writes into it.
@@ -253,7 +258,12 @@ class InterviewerEngine(SmolagentsEngineBase):
         """One agent run: the next question, or a brief draft."""
         self._state.start_turn()
 
+        started = time.time()
         run_result, run_error = self._run_agent(self._render_task(latest_message))
+        # Kept before the answer is evaluated: a run whose answer is turned
+        # down has still consumed provider tokens.
+        self._last_run_result = run_result
+        self._last_run_duration_ms = round((time.time() - started) * 1000, 2)
         if run_result is None:
             return {"kind": "error", "message": f"The interviewer failed to run: {run_error}", "code": "RUN_FAILED"}
 
@@ -295,6 +305,7 @@ class InterviewerEngine(SmolagentsEngineBase):
         While a draft is pending there is no open question: the user must
         approve it, ask for more work on it (reject) or decline it.
         """
+        self._clear_last_run()
         if self._agent is None:
             return self._missing_config_error()
         if self._state.pending_draft is not None:
@@ -309,6 +320,7 @@ class InterviewerEngine(SmolagentsEngineBase):
 
     def reject(self, feedback: Optional[str]) -> dict[str, Any]:
         """The user wants more work on the pending draft: refine it."""
+        self._clear_last_run()
         if self._agent is None:
             return self._missing_config_error()
         if self._state.pending_draft is None:
@@ -330,6 +342,21 @@ class InterviewerEngine(SmolagentsEngineBase):
             "brief": draft["brief"],
             "prompt_text": draft["prompt_text"],
         }
+
+    def _clear_last_run(self) -> None:
+        # Every chat()/reject() starts clean, so a call refused before any
+        # model run never hands back the previous turn's run.
+        self._last_run_result = None
+        self._last_run_duration_ms = None
+
+    def get_last_trace(self) -> Optional[dict[str, Any]]:
+        """
+        The last turn's agent run, as {"run_result", "duration_ms"}; None when
+        the last turn ran no model or the run failed.
+        """
+        if self._last_run_result is None:
+            return None
+        return {"run_result": self._last_run_result, "duration_ms": self._last_run_duration_ms}
 
     @property
     def is_ready(self) -> bool:
