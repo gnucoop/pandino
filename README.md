@@ -101,6 +101,9 @@ docker build -t pandino .
 docker run --rm -p 5000:5000 --env-file .env pandino
 ```
 
+### Running locally
+make run-local
+
 ## Available Endpoints
 
 Here is a list of the available non-admin endpoints:
