@@ -181,12 +181,9 @@ class ReportAgentEngine(AnalystModelOptions, SmolagentsEngineBase):
             return {"kind": "error", "message": "The report agent is not configured.", "code": "MISSING_CONFIG"}
 
         run_result, run_error = self._run_agent(self.render_task())
+        self.token_usage = self._token_usage(run_result)
         if run_result is None:
             return {"kind": "error", "message": f"The report agent failed: {run_error}", "code": "RUN_FAILED"}
-
-        usage = getattr(run_result, "token_usage", None)
-        if usage is not None:
-            self.token_usage = {"input": usage.input_tokens, "output": usage.output_tokens}
 
         payload, kind, problem = self._evaluate(getattr(run_result, "output", None))
         if problem is not None or payload is None:

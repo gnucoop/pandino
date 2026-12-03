@@ -325,12 +325,9 @@ class TaskAgentEngine(AnalystModelOptions, SmolagentsEngineBase):
         })
 
         run_result, run_error = self._run_agent(self.render_task())
+        self.token_usage = self._token_usage(run_result)
         if run_result is None:
             return {"kind": "error", "message": f"The task agent failed: {run_error}", "code": "RUN_FAILED"}
-
-        usage = getattr(run_result, "token_usage", None)
-        if usage is not None:
-            self.token_usage = {"input": usage.input_tokens, "output": usage.output_tokens}
 
         # Re-checked here: when the agent runs out of steps smolagents produces
         # a final answer the guard never saw.
