@@ -207,7 +207,7 @@ def test_a_run_executes_every_task_in_order_then_writes_the_report(environment):
     meta = metadata()
     assert meta["status"] == "completed"
     assert meta["metrics"]["metrics"] == {"total_revenue": 99.5}
-    assert meta["tokens"]["by_country"] == {"input": 10, "output": 1}
+    assert meta["tokens"]["task:by_country"] == {"input": 10, "output": 1}
     assert meta["tokens"]["report"] == {"input": 50, "output": 5}
     assert meta["tokens"]["plan"] == {"input": 30, "output": 3}
     assert meta["tokens"]["charts"] == {"input": 20, "output": 2}
@@ -529,6 +529,20 @@ def test_a_run_on_one_model_records_a_single_row(environment):
 
     task_input, task_output = _task_model_tokens()
     assert _usage_by_model(environment) == {"task/model": (task_input + 80, task_output + 8)}
+
+
+def test_a_task_named_like_an_agent_is_counted_on_the_task_model(environment):
+    brief = environment["brief"]
+    brief["sub_tasks"][2]["id"] = "report"
+
+    run, calls = execute()
+
+    assert run.status == "completed"
+    assert calls == ["data_preparation", "by_country", "report"]
+    assert metadata()["tokens"]["task:report"] == {"input": 10, "output": 1}
+    assert metadata()["tokens"]["report"] == {"input": 50, "output": 5}
+    # Planner and report agent on the report model; the three tasks and the charts on the task model.
+    assert _usage_by_model(environment) == {"report/model": (80, 8), "task/model": (50, 5)}
 
 
 def test_the_usage_rows_carry_the_run_id_as_request_id(environment):

@@ -74,6 +74,9 @@ _USAGE_SERVICE = "/analysis-run"
 # the charts) on the task model.
 _REPORT_MODEL_LABELS = ("plan", "report")
 
+# Task tokens are counted under this prefix plus the task id
+_TASK_LABEL_PREFIX = "task:"
+
 # Errors that retrying cannot fix: the agent judged the task impossible, or
 # nothing could be built at all.
 _NO_RETRY_CODES = ("AGENT_ERROR", "MISSING_CONFIG")
@@ -309,7 +312,7 @@ class Orchestrator:
                 on_insight=lambda text, task_id=task.id: run.progress.emit("insight", text, task_id=task_id),
             )
             result = engine.run()
-            self._count_tokens(task.id, engine)
+            self._count_tokens(_TASK_LABEL_PREFIX + task.id, engine)
             self._check_cancelled()
 
             if result["kind"] == "task_done":
