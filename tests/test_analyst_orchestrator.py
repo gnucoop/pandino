@@ -518,7 +518,7 @@ def test_a_run_records_one_usage_row_per_model(environment):
     for row in environment["usage"]:
         assert row["user_id"] == 9
         assert row["provider"] == "Deepinfra"
-        assert row["service"] == "/start-analysis"
+        assert row["service"] == "/analysis-run"
         assert isinstance(row["duration_ms"], int) and row["duration_ms"] >= 0
 
 
