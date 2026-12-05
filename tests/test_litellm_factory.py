@@ -28,3 +28,103 @@ def test_timeout_and_retries_reach_the_model_only_when_given():
         provider="Deepinfra", configured_model="some/model", api_key="k", timeout=180, num_retries=2
     )
     assert model.kwargs == {"temperature": 0.0, "timeout": 180, "num_retries": 2}
+
+
+# --- OpenAI-/Anthropic-compatible providers ---------------------------------
+
+import pytest
+
+
+@pytest.fixture
+def no_compatible_env(monkeypatch):
+    for var in (
+        "OPENAI_COMPATIBLE_BASE_URL",
+        "OPENAI_COMPATIBLE_API_KEY",
+        "ANTHROPIC_COMPATIBLE_BASE_URL",
+        "ANTHROPIC_COMPATIBLE_API_KEY",
+        "ANTHROPIC_MAX_TOKENS",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    return monkeypatch
+
+
+@pytest.mark.parametrize(
+    "provider, prefix, url_var, key_var",
+    [
+        ("OpenAICompatible", "openai", "OPENAI_COMPATIBLE_BASE_URL", "OPENAI_COMPATIBLE_API_KEY"),
+        ("AnthropicCompatible", "anthropic", "ANTHROPIC_COMPATIBLE_BASE_URL", "ANTHROPIC_COMPATIBLE_API_KEY"),
+    ],
+)
+def test_compatible_provider_uses_vendor_prefix_and_configured_base_url(
+    no_compatible_env, provider, prefix, url_var, key_var
+):
+    no_compatible_env.setenv(url_var, "http://llm.internal:8000/v1/")
+    no_compatible_env.setenv(key_var, "compat-key")
+
+    model = build_litellm_model(provider=provider, configured_model="Qwen/Qwen3-32B")
+
+    assert model.model_id == f"{prefix}/Qwen/Qwen3-32B"
+    assert model.api_base == "http://llm.internal:8000/v1"
+    assert model.api_key == "compat-key"
+    expected = {"temperature": 0.0}
+    if prefix == "anthropic":
+        expected["max_tokens"] = 8192
+    assert model.kwargs == expected
+
+
+@pytest.mark.parametrize("provider", ["OpenAICompatible", "AnthropicCompatible"])
+def test_compatible_provider_without_base_url_never_falls_back_to_the_vendor(
+    no_compatible_env, provider
+):
+    # Even with the vendor's real key present, a missing base URL must fail.
+    no_compatible_env.setenv("OPENAI_API_KEY", "real-openai-key")
+    no_compatible_env.setenv("ANTHROPIC_API_KEY", "real-anthropic-key")
+
+    with pytest.raises(ValueError, match="_COMPATIBLE_BASE_URL is not set"):
+        build_litellm_model(provider=provider, configured_model="m", api_key="k")
+
+
+def test_compatible_provider_without_key_sends_a_placeholder_not_the_vendor_key(
+    no_compatible_env,
+):
+    no_compatible_env.setenv("OPENAI_COMPATIBLE_BASE_URL", "http://localhost:8000/v1")
+    no_compatible_env.setenv("OPENAI_API_KEY", "real-openai-key")
+
+    model = build_litellm_model(provider="OpenAICompatible", configured_model="m")
+
+    assert model.api_key == "not-needed"
+
+
+def test_compatible_provider_with_temperature_zero_does_not_get_mistral_top_p(
+    no_compatible_env,
+):
+    no_compatible_env.setenv("OPENAI_COMPATIBLE_BASE_URL", "http://localhost:8000/v1")
+    model = build_litellm_model(provider="OpenAICompatible", configured_model="m", api_key="k")
+    assert "top_p" not in model.kwargs
+
+
+def test_native_providers_still_get_no_api_base():
+    model = build_litellm_model(provider="OpenAI", configured_model="gpt-4.1", api_key="k")
+    assert model.model_id == "openai/gpt-4.1"
+    assert model.api_base is None
+
+
+# --- Anthropic max_tokens ------------------------------------------------------
+
+
+def test_anthropic_gets_a_larger_max_tokens_than_litellms_4096(no_compatible_env):
+    model = build_litellm_model(provider="Anthropic", configured_model="claude-sonnet-5-5", api_key="k")
+    assert model.model_id == "anthropic/claude-sonnet-5-5"
+    assert model.kwargs == {"temperature": 0.0, "max_tokens": 8192}
+
+
+def test_anthropic_max_tokens_can_be_overridden(no_compatible_env):
+    no_compatible_env.setenv("ANTHROPIC_MAX_TOKENS", "16000")
+    model = build_litellm_model(provider="Anthropic", configured_model="m", api_key="k")
+    assert model.kwargs["max_tokens"] == 16000
+
+
+def test_other_providers_get_no_max_tokens(no_compatible_env):
+    for provider in ("OpenAI", "Deepinfra", "Mistral"):
+        model = build_litellm_model(provider=provider, configured_model="m", api_key="k")
+        assert "max_tokens" not in model.kwargs, provider

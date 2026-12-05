@@ -28,7 +28,98 @@ PROVIDER_API_KEY_MAP: dict[str, str] = {
     "Anthropic": "ANTHROPIC_API_KEY",
     "Groq": "GROQ_API_KEY",
     "Deepseek": "DEEPSEEK_API_KEY",
+    "OpenAICompatible": "OPENAI_COMPATIBLE_API_KEY",
+    "AnthropicCompatible": "ANTHROPIC_COMPATIBLE_API_KEY",
 }
+
+# ---------------------------------------------------------------------------
+# Compatible providers: a server of the deployment's choosing (vLLM, LM Studio,
+# a gateway, a regional host) that speaks the OpenAI or Anthropic API.
+# Provider name -> (LiteLLM prefix, env var holding the server's base URL).
+#
+# The base URL is required: there is no fallback to api.openai.com or
+# api.anthropic.com. Those are the "OpenAI" and "Anthropic" providers; falling
+# back would silently send prompts and data, and the compatible key, to a
+# vendor the deployment did not choose.
+# ---------------------------------------------------------------------------
+COMPATIBLE_PROVIDERS: dict[str, tuple[str, str]] = {
+    "OpenAICompatible": ("openai", "OPENAI_COMPATIBLE_BASE_URL"),
+    "AnthropicCompatible": ("anthropic", "ANTHROPIC_COMPATIBLE_BASE_URL"),
+}
+
+# Sent as the API key when a compatible server needs none. A real value must be
+# passed: with no key the OpenAI client falls back to OPENAI_API_KEY and would
+# hand the real OpenAI key to the compatible server.
+COMPATIBLE_PROVIDER_NO_KEY = "not-needed"
+
+
+# Anthropic's API requires max_tokens on every request; LangChain and LiteLLM
+# both default it to 4096, which cuts long answers short. Used for the
+# "Anthropic" and "AnthropicCompatible" providers on both paths. Kept at a
+# value non-streaming requests accept; ANTHROPIC_MAX_TOKENS overrides it.
+ANTHROPIC_DEFAULT_MAX_TOKENS = 8192
+
+
+def anthropic_max_tokens() -> int:
+    """The max_tokens sent to Anthropic models (ANTHROPIC_MAX_TOKENS, default 8192)."""
+    raw = (os.environ.get("ANTHROPIC_MAX_TOKENS") or "").strip()
+    if not raw:
+        return ANTHROPIC_DEFAULT_MAX_TOKENS
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if value < 1:
+        logger.error(
+            "event=anthropic_max_tokens_invalid value=%r default=%d",
+            raw,
+            ANTHROPIC_DEFAULT_MAX_TOKENS,
+        )
+        return ANTHROPIC_DEFAULT_MAX_TOKENS
+    return value
+
+
+def is_compatible_provider(provider: Optional[str]) -> bool:
+    """Whether ``provider`` names an OpenAI/Anthropic-compatible server."""
+    return (provider or "").strip() in COMPATIBLE_PROVIDERS
+
+
+def resolve_compatible_base_url(provider: str) -> str:
+    """
+    The base URL configured for a compatible provider.
+
+    :raises ValueError: if ``provider`` is not a compatible provider, or its
+        base URL env var is unset or empty.
+    """
+    name = (provider or "").strip()
+    if name not in COMPATIBLE_PROVIDERS:
+        raise ValueError(f"{name!r} is not a compatible provider")
+    env_var = COMPATIBLE_PROVIDERS[name][1]
+    base_url = (os.environ.get(env_var) or "").strip()
+    if not base_url:
+        raise ValueError(f"{env_var} is not set (required for provider {name})")
+    return base_url.rstrip("/")
+
+
+def _warn_compatible_providers_without_base_url(
+    providers_by_setting: dict[str, str],
+) -> None:
+    """
+    Log, at startup, every setting that names a compatible provider whose base
+    URL is missing. Like a misconfigured SQL datasource, this does not stop the
+    application from booting: only the features using that setting fail.
+    """
+    for setting, provider in providers_by_setting.items():
+        if not is_compatible_provider(provider):
+            continue
+        try:
+            resolve_compatible_base_url(provider)
+        except ValueError as e:
+            logger.error(
+                "event=compatible_provider_base_url_missing setting=%s detail=%s",
+                setting,
+                e,
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -600,6 +691,20 @@ def load_config() -> AppConfig:
             e,
         )
         datachat_sql = _load_datachat_sql_config(force_disabled=True)
+
+    _warn_compatible_providers_without_base_url(
+        {
+            "DATACHAT_PROVIDER": models.datachat_provider,
+            "PROMPT_PROVIDER": models.prompt_provider,
+            "COMPLETION_MODEL_PROVIDER": models.completion_model_provider,
+            "AUDIO_PROVIDER": models.audio_provider,
+            "VISION_PROVIDER": models.vision_provider,
+            "COMPARE_DOCS_PROVIDER": models.compare_docs_provider,
+            "INTERVIEWER_PROVIDER": interviewer.provider,
+            "ANALYST_PROVIDER": analyst.provider,
+            "ANALYST_REPORT_PROVIDER": analyst.report_provider,
+        }
+    )
 
     return AppConfig(
         encryption_key=required["ENCRYPTION_KEY"],  # type: ignore[arg-type]

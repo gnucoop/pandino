@@ -27,6 +27,7 @@ they add besides sql_engine (_extra_tools), what a valid final answer is
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
@@ -38,6 +39,8 @@ from datachat.sql_datasource import SqlDatasource
 from datachat.sql_prompt import build_sql_addendum
 from datachat.tools.sql_engine_tool import SqlEngineTool
 from llm.litellm_factory import build_litellm_model
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -138,7 +141,15 @@ class SmolagentsEngineBase:
                 temperature=0.0,
                 **self._model_options(),
             )
-        except Exception:
+        except Exception as e:
+            # Callers only see a missing model; say why, without the traceback.
+            logger.error(
+                "event=litellm_model_build_failed engine=%s provider=%s model=%s detail=%s",
+                type(self).__name__,
+                self._provider,
+                self._configured_model,
+                e,
+            )
             return None
 
     def _sql_addendum(

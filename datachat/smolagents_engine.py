@@ -473,7 +473,14 @@ class SmolagentsEngine(DataChatEngine):
                 configured_model=self._configured_model,
                 temperature=0.0,
             )
-        except Exception:
+        except Exception as e:
+            # Callers only see a missing model; say why, without the traceback.
+            runtime_logger.error(
+                "event=litellm_model_build_failed engine=smolagents provider=%s model=%s detail=%s",
+                self._provider,
+                self._configured_model,
+                e,
+            )
             return None
 
     def _build_instructions(self, datasource: Optional[SqlDatasource] = None) -> str:

@@ -429,3 +429,78 @@ def test_analyst_report_model_can_differ():
 def test_analyst_limits_are_clamped(name, raw, attribute, expected):
     with patch.dict("os.environ", {**REQUIRED_ENV, name: raw}, clear=True):
         assert getattr(load_config().analyst, attribute) == expected
+
+
+# --- compatible providers -----------------------------------------------------
+
+from config import is_compatible_provider, resolve_compatible_base_url  # noqa: E402
+
+
+def test_compatible_provider_names():
+    assert is_compatible_provider("OpenAICompatible")
+    assert is_compatible_provider(" AnthropicCompatible ")
+    assert not is_compatible_provider("OpenAI")
+    assert not is_compatible_provider(None)
+
+
+def test_resolve_compatible_base_url_strips_trailing_slash():
+    with patch.dict("os.environ", {"OPENAI_COMPATIBLE_BASE_URL": " http://h:8000/v1/ "}, clear=True):
+        assert resolve_compatible_base_url("OpenAICompatible") == "http://h:8000/v1"
+
+
+@pytest.mark.parametrize("value", [None, "", "   "])
+def test_resolve_compatible_base_url_requires_a_value(value):
+    env = {} if value is None else {"ANTHROPIC_COMPATIBLE_BASE_URL": value}
+    with patch.dict("os.environ", env, clear=True):
+        with pytest.raises(ValueError, match="ANTHROPIC_COMPATIBLE_BASE_URL is not set"):
+            resolve_compatible_base_url("AnthropicCompatible")
+
+
+def test_resolve_compatible_base_url_rejects_other_providers():
+    with pytest.raises(ValueError):
+        resolve_compatible_base_url("OpenAI")
+
+
+def test_missing_compatible_base_url_is_logged_but_does_not_block_startup(caplog):
+    env = {**REQUIRED_ENV, "DATACHAT_PROVIDER": "OpenAICompatible"}
+    with patch.dict("os.environ", env, clear=True):
+        with caplog.at_level("ERROR", logger="config"):
+            cfg = load_config()
+
+    assert cfg.models.datachat_provider == "OpenAICompatible"
+    messages = [r.getMessage() for r in caplog.records]
+    # DATACHAT_PROVIDER, and the interviewer and analyst settings that inherit it.
+    for setting in ("DATACHAT_PROVIDER", "INTERVIEWER_PROVIDER", "ANALYST_PROVIDER", "ANALYST_REPORT_PROVIDER"):
+        assert any(
+            "compatible_provider_base_url_missing" in m and f"setting={setting}" in m
+            for m in messages
+        ), setting
+
+
+def test_configured_compatible_base_url_logs_nothing(caplog):
+    env = {
+        **REQUIRED_ENV,
+        "DATACHAT_PROVIDER": "OpenAICompatible",
+        "OPENAI_COMPATIBLE_BASE_URL": "http://localhost:8000/v1",
+    }
+    with patch.dict("os.environ", env, clear=True):
+        with caplog.at_level("ERROR", logger="config"):
+            load_config()
+
+    assert not any("compatible_provider_base_url_missing" in r.getMessage() for r in caplog.records)
+
+
+
+# --- Anthropic max_tokens --------------------------------------------------------
+
+from config import anthropic_max_tokens  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [(None, 8192), ("", 8192), ("16000", 16000), (" 2048 ", 2048), ("0", 8192), ("-5", 8192), ("lots", 8192)],
+)
+def test_anthropic_max_tokens(raw, expected):
+    env = {} if raw is None else {"ANTHROPIC_MAX_TOKENS": raw}
+    with patch.dict("os.environ", env, clear=True):
+        assert anthropic_max_tokens() == expected

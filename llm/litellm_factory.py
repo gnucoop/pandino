@@ -24,10 +24,15 @@ def build_litellm_model(
     """
     Build a LiteLLMModel using Maui's provider->envvar convention.
 
-    - model_id_for_llm must be: "{provider_lower}/{configured_model}"
+    - model_id_for_llm must be: "{provider_lower}/{configured_model}", except
+      for the compatible providers (config.COMPATIBLE_PROVIDERS), which use the
+      LiteLLM prefix of the API they speak ("openai/..." or "anthropic/...")
+      and send to their configured base URL. A compatible provider with no
+      base URL raises ValueError: it never falls back to the vendor's own API.
     - api_key: explicit key to use. When None, the key is resolved from the
       environment via PROVIDER_API_KEY_MAP (imported from config) or the
-      fallback pattern "{PROVIDER}_API_KEY".
+      fallback pattern "{PROVIDER}_API_KEY". Compatible providers may have no
+      key; a placeholder is sent instead.
     - timeout / num_retries: per-call limit in seconds, and how many times
       LiteLLM re-sends a call that timed out or failed to connect. Left to
       LiteLLM's defaults when None.
@@ -40,18 +45,38 @@ def build_litellm_model(
     if not model_clean:
         raise ValueError("configured_model is empty")
 
+    from config import (
+        COMPATIBLE_PROVIDER_NO_KEY,
+        COMPATIBLE_PROVIDERS,
+        PROVIDER_API_KEY_MAP,
+        anthropic_max_tokens,
+        resolve_compatible_base_url,
+    )
+
+    compatible = provider_clean in COMPATIBLE_PROVIDERS
+
     env_var_name: Optional[str] = None
     if api_key is None:
-        from config import PROVIDER_API_KEY_MAP
         env_var_name = PROVIDER_API_KEY_MAP.get(provider_clean, f"{provider_clean.upper()}_API_KEY")
         api_key = os.getenv(env_var_name)
 
     if not api_key:
-        raise ValueError(f"API key not found in env var: {env_var_name}")
-
-    model_id_for_llm = f"{provider_clean.lower()}/{model_clean}"
+        if not compatible:
+            raise ValueError(f"API key not found in env var: {env_var_name}")
+        # Self-hosted compatible servers often take no key.
+        api_key = COMPATIBLE_PROVIDER_NO_KEY
 
     extra: dict = {}
+    if compatible:
+        litellm_prefix = COMPATIBLE_PROVIDERS[provider_clean][0]
+        model_id_for_llm = f"{litellm_prefix}/{model_clean}"
+        extra["api_base"] = resolve_compatible_base_url(provider_clean)
+    else:
+        model_id_for_llm = f"{provider_clean.lower()}/{model_clean}"
+    if model_id_for_llm.startswith("anthropic/"):
+        # LiteLLM defaults Anthropic's required max_tokens to 4096.
+        extra["max_tokens"] = anthropic_max_tokens()
+
     # Mistral treats temperature 0 as greedy sampling and then requires top_p == 1;
     # newer models (e.g. mistral-large-4) default top_p to something else when it is
     # omitted, and the request is refused. Other providers keep today's request: some
