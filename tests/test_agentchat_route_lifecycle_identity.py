@@ -161,6 +161,8 @@ def test_record_token_consumption_receives_the_agentchat_consumption_facts(
         "service": "/agentchat",
         "token_input": 0,
         "token_output": 0,
+        "token_input_cache_read": None,
+        "token_input_cache_write": None,
     }
 
 

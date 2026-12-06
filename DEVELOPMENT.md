@@ -434,6 +434,8 @@ Exactly these commands are accepted, per `_resolve_cli_command()`
 | `add_usage_embedding_operation_kind_column` | –                       | Add `logs.embedding_operation_kind` if missing   |
 | `add_usage_quantity_origin_column`          | –                       | Add `logs.quantity_origin` if missing            |
 | `add_usage_cost_origin_column`              | –                       | Add `logs.cost_origin` if missing                |
+| `add_usage_cache_token_columns`             | –                       | Add `logs.token_input_cache_read`/`_write` if missing |
+| `add_cost_cache_price_columns`              | –                       | Add `costs.token_input_cache_read_cost`/`_write_cost` if missing |
 
 > ⚠️ `init()` must run before any DB function. `run_cli()` wires this up via
 > `load_dotenv()` + `load_config()` for you — but only for a command it
@@ -483,8 +485,8 @@ therefore creates only whole tables that are absent (this is how
 `operational_events` arrives on an existing instance) and leaves every
 pre-existing table exactly as it was.
 
-The columns added to `logs` and `users` since those tables were first created
-are applied by the governed `add_*_column` commands, one column each:
+The columns added to `logs`, `users` and `costs` since those tables were first
+created are applied by the governed `add_*` commands:
 
 ```bash
 python3 -m infrastructure.database_pg init_db   # creates operational_events if absent
@@ -497,12 +499,32 @@ python3 -m infrastructure.database_pg add_usage_source_column
 python3 -m infrastructure.database_pg add_usage_embedding_operation_kind_column
 python3 -m infrastructure.database_pg add_usage_quantity_origin_column
 python3 -m infrastructure.database_pg add_usage_cost_origin_column
+python3 -m infrastructure.database_pg add_usage_cache_token_columns
+python3 -m infrastructure.database_pg add_cost_cache_price_columns
 ```
 
-That is the complete set: these eight are the only `add_column_if_missing()`
+That is the complete set: these ten are the only `add_column_if_missing()`
 call sites in the module, covering `logs.service`, `logs.request_id`,
 `logs.duration_ms`, `logs.source`, `logs.embedding_operation_kind`,
-`logs.quantity_origin`, `logs.cost_origin` and `users.client`.
+`logs.quantity_origin`, `logs.cost_origin`, `logs.token_input_cache_read`,
+`logs.token_input_cache_write`, `costs.token_input_cache_read_cost`,
+`costs.token_input_cache_write_cost` and `users.client`.
+
+> ⚠️ Run the last two **before** deploying the prompt-cache accounting code:
+> every token Usage row reads the `costs` cache prices and writes the `logs`
+> cache counts, so on a database without those columns every token row fails
+> to record (recording is fail-open: responses still succeed, the rows are lost).
+
+#### Prompt-cache token accounting
+
+`logs.token_input` is the total input. `token_input_cache_read` and
+`token_input_cache_write` are the parts of it the provider read from or wrote
+to its prompt cache, reported by LiteLLM on the DataChat, Agent chat,
+interviewer and analysis-run flows (`llm/litellm_factory.py`
+`CachedUsageLiteLLMModel`). NULL means the flow cannot observe them (the
+LangChain flows). The cost is priced per part (`compute_token_cost()`): a
+`costs` row whose cache prices are NULL prices cached tokens as normal input,
+so its costs are exactly what they were before.
 
 The listed order is the order the commands are declared in the source and in
 `print_help()`. Each command targets one fixed table and column, is

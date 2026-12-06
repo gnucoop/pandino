@@ -237,6 +237,11 @@
                         <td class="text-end">
                             <strong>{{ "{:,}".format((log.token_input + log.token_output)|int) }}</strong>
                             <div class="small text-muted">{{ "{:,}".format(log.token_input|int) }} / {{ "{:,}".format(log.token_output|int) }}</div>
+                            {% if log.token_input_cache_read or log.token_input_cache_write %}
+                            <div class="small text-muted" title="Input tokens read from / written to the prompt cache">
+                                cache {{ "{:,}".format((log.token_input_cache_read or 0)|int) }} / {{ "{:,}".format((log.token_input_cache_write or 0)|int) }}
+                            </div>
+                            {% endif %}
                         </td>
                         <td class="text-end">${{ "%.4f"|format(log.cost|float) }}</td>
                         <td>

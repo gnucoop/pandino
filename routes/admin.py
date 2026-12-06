@@ -1,8 +1,10 @@
 import logging
+import math
 import os
 import zlib
 from datetime import date, datetime, timedelta
 from functools import wraps
+from typing import Optional
 
 import bcrypt
 import psutil
@@ -223,6 +225,33 @@ def admin_costs() -> str:
     return render_template("admin/costs.html", costs=costs)
 
 
+_CACHE_PRICE_FIELDS = ("token_input_cache_read_cost", "token_input_cache_write_cost")
+
+
+def _optional_cache_prices() -> tuple[Optional[dict[str, Optional[float]]], Optional[str]]:
+    """
+    The optional prompt-cache prices of the submitted cost form.
+
+    A blank field means "price these tokens as normal input" and is stored as
+    NULL. Returns (prices, None), or (None, error message) when a field is
+    not a non-negative number.
+    """
+    prices: dict[str, Optional[float]] = {}
+    for name in _CACHE_PRICE_FIELDS:
+        raw = (request.form.get(name) or "").strip()
+        if not raw:
+            prices[name] = None
+            continue
+        try:
+            value = float(raw)
+        except ValueError:
+            return None, "Cache prices must be numbers"
+        if not math.isfinite(value) or value < 0:
+            return None, "Cache prices must be zero or positive"
+        prices[name] = value
+    return prices, None
+
+
 # Define a route for the '/admin/costs/add' endpoint
 @admin_bp.route("/admin/costs/add", methods=["POST"])
 @admin_required
@@ -245,6 +274,11 @@ def admin_add_cost():
         flash("All fields are required", "danger")
         return redirect(url_for("admin.admin_costs"))
 
+    cache_prices, error = _optional_cache_prices()
+    if error:
+        flash(error, "danger")
+        return redirect(url_for("admin.admin_costs"))
+
     token_input_cost = float(token_input_cost)
     token_output_cost = float(token_output_cost)
 
@@ -255,6 +289,7 @@ def admin_add_cost():
         token_output_cost,
         start_date_valid,
         end_date_valid,
+        **cache_prices,
     )
     if error:
         flash(error, "danger")
@@ -286,6 +321,11 @@ def admin_edit_cost(cost_id: int):
             flash("All fields are required", "danger")
             return redirect(url_for("admin.admin_costs"))
 
+        cache_prices, error = _optional_cache_prices()
+        if error:
+            flash(error, "danger")
+            return redirect(url_for("admin.admin_edit_cost", cost_id=cost_id))
+
         token_input_cost = float(token_input_cost)
         token_output_cost = float(token_output_cost)
 
@@ -297,6 +337,7 @@ def admin_edit_cost(cost_id: int):
             token_output_cost,
             start_date_valid,
             end_date_valid,
+            **cache_prices,
         )
         if error:
             flash(error, "danger")

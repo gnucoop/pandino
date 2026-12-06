@@ -484,6 +484,8 @@ def test_an_answer_turn_records_its_provider_consumption(started):
             "service": "/analysis-interview",
             "token_input": 120,
             "token_output": 30,
+            "token_input_cache_read": 0,
+            "token_input_cache_write": 0,
         }
     ]
     assert len(started.audited) == 1

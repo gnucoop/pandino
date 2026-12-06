@@ -73,6 +73,9 @@ _USAGE_SERVICE = "/analysis-run"
 # The token labels run on the report model; every other one (the tasks and
 # the charts) on the task model.
 _REPORT_MODEL_LABELS = ("plan", "report")
+# What each agent's run is counted in: input/output totals, and the part of
+# the input read from / written to the provider's prompt cache.
+_TOKEN_KEYS = ("input", "output", "cache_read", "cache_write")
 
 # Task tokens are counted under this prefix plus the task id
 _TASK_LABEL_PREFIX = "task:"
@@ -451,9 +454,9 @@ class Orchestrator:
 
     def _count_tokens(self, label: str, engine: Any) -> None:
         usage = getattr(engine, "token_usage", None) or {}
-        total = self.tokens.setdefault(label, {"input": 0, "output": 0})
-        total["input"] += int(usage.get("input", 0))
-        total["output"] += int(usage.get("output", 0))
+        total = self.tokens.setdefault(label, dict.fromkeys(_TOKEN_KEYS, 0))
+        for key in _TOKEN_KEYS:
+            total[key] += int(usage.get(key, 0))
 
     def _model_of(self, label: str) -> tuple[str, str]:
         """(provider, model) the agent counted under `label` runs on."""
@@ -471,9 +474,9 @@ class Orchestrator:
         try:
             by_model: dict[tuple[str, str], dict[str, int]] = {}
             for label, usage in self.tokens.items():
-                total = by_model.setdefault(self._model_of(label), {"input": 0, "output": 0})
-                total["input"] += usage["input"]
-                total["output"] += usage["output"]
+                total = by_model.setdefault(self._model_of(label), dict.fromkeys(_TOKEN_KEYS, 0))
+                for key in _TOKEN_KEYS:
+                    total[key] += usage.get(key, 0)
             # A model that consumed nothing (no agent ran on it) records no row.
             by_model = {pair: t for pair, t in by_model.items() if t["input"] > 0 or t["output"] > 0}
 
@@ -500,6 +503,8 @@ class Orchestrator:
                             service=_USAGE_SERVICE,
                             token_input=total["input"],
                             token_output=total["output"],
+                            token_input_cache_read=total["cache_read"],
+                            token_input_cache_write=total["cache_write"],
                             duration_ms=duration_ms,
                         )
                         for (provider, model), total in by_model.items()

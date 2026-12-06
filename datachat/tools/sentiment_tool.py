@@ -380,6 +380,8 @@ class SentimentAnalysisTool(Tool):
                 model=self._model_name,
                 token_input=usage.input_tokens,
                 token_output=usage.output_tokens,
+                token_input_cache_read=getattr(usage, "cache_read_tokens", 0),
+                token_input_cache_write=getattr(usage, "cache_write_tokens", 0),
             )
 
         classified = _parse_response(getattr(response, "content", None), set(range(len(items))))

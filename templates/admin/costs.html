@@ -35,6 +35,18 @@
             </div>
             <div class="row mb-3">
                 <div class="col-md-6">
+                    <label for="token_input_cache_read_cost" class="form-label">Cache Read Cost (per token, optional)</label>
+                    <input type="number" step="any" min="0" class="form-control" id="token_input_cache_read_cost" name="token_input_cache_read_cost">
+                    <div class="form-text">Input tokens read from the prompt cache. Blank: priced as normal input.</div>
+                </div>
+                <div class="col-md-6">
+                    <label for="token_input_cache_write_cost" class="form-label">Cache Write Cost (per token, optional)</label>
+                    <input type="number" step="any" min="0" class="form-control" id="token_input_cache_write_cost" name="token_input_cache_write_cost">
+                    <div class="form-text">Input tokens written to the prompt cache (Anthropic). Blank: priced as normal input.</div>
+                </div>
+            </div>
+            <div class="row mb-3">
+                <div class="col-md-6">
                     <label for="start_date_valid" class="form-label">Start Date</label>
                     <input type="date" class="form-control" id="start_date_valid" name="start_date_valid" required>
                 </div>
@@ -62,6 +74,8 @@
                         <th scope="col">Model</th>
                         <th scope="col">Input Cost</th>
                         <th scope="col">Output Cost</th>
+                        <th scope="col">Cache Read Cost</th>
+                        <th scope="col">Cache Write Cost</th>
                         <th scope="col">Start Date</th>
                         <th scope="col">End Date</th>
                         <th scope="col">Actions</th>
@@ -75,6 +89,8 @@
                         <td>{{ cost.model }}</td>
                         <td>{{ cost.token_input_cost }}</td>
                         <td>{{ cost.token_output_cost }}</td>
+                        <td>{{ cost.token_input_cache_read_cost if cost.token_input_cache_read_cost is not none else "—" }}</td>
+                        <td>{{ cost.token_input_cache_write_cost if cost.token_input_cache_write_cost is not none else "—" }}</td>
                         <td>{{ cost.start_date_valid }}</td>
                         <td>{{ cost.end_date_valid }}</td>
                         <td>

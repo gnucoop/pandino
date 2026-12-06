@@ -191,7 +191,7 @@ def test_a_completed_task_reports_its_summary_and_tokens(state):
 
     assert engine.run() == {"kind": "task_done", "summary": "Revenue is 10."}
     assert engine.guard_errors == []
-    assert engine.token_usage == {"input": 100, "output": 20}
+    assert engine.token_usage == {"input": 100, "output": 20, "cache_read": 0, "cache_write": 0}
 
 
 def test_a_run_out_of_steps_is_an_error_even_with_every_output_saved(state):
@@ -295,7 +295,7 @@ def test_an_interrupted_run_keeps_the_tokens_it_consumed(state):
     )
 
     assert engine.run()["code"] == "RUN_FAILED"
-    assert engine.token_usage == {"input": 70, "output": 7}
+    assert engine.token_usage == {"input": 70, "output": 7, "cache_read": 0, "cache_write": 0}
 
 
 def test_unknown_token_counts_are_not_made_up(state):

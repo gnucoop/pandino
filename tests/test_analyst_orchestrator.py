@@ -207,10 +207,10 @@ def test_a_run_executes_every_task_in_order_then_writes_the_report(environment):
     meta = metadata()
     assert meta["status"] == "completed"
     assert meta["metrics"]["metrics"] == {"total_revenue": 99.5}
-    assert meta["tokens"]["task:by_country"] == {"input": 10, "output": 1}
-    assert meta["tokens"]["report"] == {"input": 50, "output": 5}
-    assert meta["tokens"]["plan"] == {"input": 30, "output": 3}
-    assert meta["tokens"]["charts"] == {"input": 20, "output": 2}
+    assert meta["tokens"]["task:by_country"] == {"input": 10, "output": 1, "cache_read": 0, "cache_write": 0}
+    assert meta["tokens"]["report"] == {"input": 50, "output": 5, "cache_read": 0, "cache_write": 0}
+    assert meta["tokens"]["plan"] == {"input": 30, "output": 3, "cache_read": 0, "cache_write": 0}
+    assert meta["tokens"]["charts"] == {"input": 20, "output": 2, "cache_read": 0, "cache_write": 0}
     assert meta["chart_agent"] == {"done": True, "error": None, "skipped": [], "step_errors": []}
     assert meta["report_agent"] == {"fallback": False, "error": None, "step_errors": []}
 
@@ -539,8 +539,8 @@ def test_a_task_named_like_an_agent_is_counted_on_the_task_model(environment):
 
     assert run.status == "completed"
     assert calls == ["data_preparation", "by_country", "report"]
-    assert metadata()["tokens"]["task:report"] == {"input": 10, "output": 1}
-    assert metadata()["tokens"]["report"] == {"input": 50, "output": 5}
+    assert metadata()["tokens"]["task:report"] == {"input": 10, "output": 1, "cache_read": 0, "cache_write": 0}
+    assert metadata()["tokens"]["report"] == {"input": 50, "output": 5, "cache_read": 0, "cache_write": 0}
     # Planner and report agent on the report model; the three tasks and the charts on the task model.
     assert _usage_by_model(environment) == {"report/model": (80, 8), "task/model": (50, 5)}
 
