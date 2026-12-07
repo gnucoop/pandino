@@ -5,6 +5,15 @@ from typing import Optional
 from smolagents import LiteLLMModel
 
 
+# Maui provider names whose LiteLLM prefix is not their lowercased name.
+# "Google" is Google AI Studio (the Gemini API, key in GOOGLE_API_KEY), the
+# same service LangChain's ChatGoogleGenerativeAI uses under that name;
+# LiteLLM calls it "gemini" and refuses "google/...".
+LITELLM_PROVIDER_PREFIXES: dict[str, str] = {
+    "Google": "gemini",
+}
+
+
 @dataclass(frozen=True)
 class LiteLLMConfig:
     provider: str
@@ -25,7 +34,8 @@ def build_litellm_model(
     Build a LiteLLMModel using Maui's provider->envvar convention.
 
     - model_id_for_llm must be: "{provider_lower}/{configured_model}", except
-      for the compatible providers (config.COMPATIBLE_PROVIDERS), which use the
+      for the providers in LITELLM_PROVIDER_PREFIXES ("Google" ->
+      "gemini/..."), and for the compatible providers (config.COMPATIBLE_PROVIDERS), which use the
       LiteLLM prefix of the API they speak ("openai/..." or "anthropic/...")
       and send to their configured base URL. A compatible provider with no
       base URL raises ValueError: it never falls back to the vendor's own API.
@@ -72,7 +82,8 @@ def build_litellm_model(
         model_id_for_llm = f"{litellm_prefix}/{model_clean}"
         extra["api_base"] = resolve_compatible_base_url(provider_clean)
     else:
-        model_id_for_llm = f"{provider_clean.lower()}/{model_clean}"
+        litellm_prefix = LITELLM_PROVIDER_PREFIXES.get(provider_clean, provider_clean.lower())
+        model_id_for_llm = f"{litellm_prefix}/{model_clean}"
     if model_id_for_llm.startswith("anthropic/"):
         # LiteLLM defaults Anthropic's required max_tokens to 4096.
         extra["max_tokens"] = anthropic_max_tokens()

@@ -128,3 +128,32 @@ def test_other_providers_get_no_max_tokens(no_compatible_env):
     for provider in ("OpenAI", "Deepinfra", "Mistral"):
         model = build_litellm_model(provider=provider, configured_model="m", api_key="k")
         assert "max_tokens" not in model.kwargs, provider
+
+
+def test_google_uses_litellms_gemini_prefix_and_google_api_key(monkeypatch):
+    """LiteLLM refuses "google/..."; Google AI Studio is its "gemini" provider."""
+    monkeypatch.setenv("GOOGLE_API_KEY", "google-key")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    model = build_litellm_model(provider="Google", configured_model="gemini-2.5-flash")
+
+    assert model.model_id == "gemini/gemini-2.5-flash"
+    assert model.api_key == "google-key"
+    assert model.kwargs == {"temperature": 0.0}
+
+
+def test_the_google_model_id_resolves_to_litellms_gemini_provider():
+    import litellm
+
+    model = build_litellm_model(provider="Google", configured_model="gemini-2.5-flash", api_key="k")
+
+    assert litellm.get_llm_provider(model.model_id)[1] == "gemini"
+
+
+def test_gemini_as_a_provider_name_keeps_working(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-key")
+
+    model = build_litellm_model(provider="Gemini", configured_model="gemini-2.5-flash")
+
+    assert model.model_id == "gemini/gemini-2.5-flash"
+    assert model.api_key == "gemini-key"
