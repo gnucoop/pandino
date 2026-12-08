@@ -46,6 +46,7 @@ from datachat.final_answer_contract import coerce_final_payload, validate_text_o
 from datachat.smolagents_base import SmolagentsEngineBase
 from datachat.sql_datasource import SqlDatasource
 from infrastructure.prompt_utils import load_prompt, render_prompt
+from llm.litellm_factory import code_agent_options
 
 _REPORT_KIND_VALIDATORS = {
     "report_saved": lambda payload: None,
@@ -130,6 +131,7 @@ class ReportAgentEngine(AnalystModelOptions, SmolagentsEngineBase):
     def _build_agent(self, model: LiteLLMModel, instructions: str) -> Optional[CodeAgent]:
         self._final_answer_checks_supported = True
         return CodeAgent(
+            **code_agent_options(model),
             tools=self._extra_tools(),
             model=model,
             instructions=instructions,

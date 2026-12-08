@@ -38,7 +38,7 @@ import datachat.sql_datasource as sql_datasource
 from datachat.sql_datasource import SqlDatasource
 from datachat.sql_prompt import build_sql_addendum
 from datachat.tools.sql_engine_tool import SqlEngineTool
-from llm.litellm_factory import build_litellm_model
+from llm.litellm_factory import build_litellm_model, code_agent_options
 
 logger = logging.getLogger(__name__)
 
@@ -201,6 +201,7 @@ class SmolagentsEngineBase:
             "instructions": instructions,
             "max_steps": self._max_steps,
             "additional_authorized_imports": ["json"],
+            **code_agent_options(model),
         }
         executor = self._executor()
         if executor is not None:

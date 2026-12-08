@@ -14,6 +14,27 @@ LITELLM_PROVIDER_PREFIXES: dict[str, str] = {
 }
 
 
+def code_agent_options(model: object) -> dict:
+    """
+    Extra CodeAgent(...) options for the model the agent runs on.
+
+    Gemini (Google AI Studio and Vertex AI) gets use_structured_outputs_internally:
+    the model then answers in a JSON schema ({"thought", "code"}) instead of free
+    text. Without it, Gemini 4 models read the tools listed in the CodeAgent prompt
+    as functions to call natively; none are declared to the API, so Gemini ends the
+    turn with MALFORMED_FUNCTION_CALL (or a bare tool call) and no text, which
+    LiteLLM reports as an ordinary stop with content None, and smolagents fails the
+    step with "Error in code parsing". Google's Gemini 4 migration notes recommend
+    structured outputs for exactly this. Other providers keep the free-text format.
+    """
+    model_id = str(getattr(model, "model_id", "") or "").lower()
+    if model_id.startswith("gemini/") or (
+        model_id.startswith("vertex_ai/") and "gemini" in model_id
+    ):
+        return {"use_structured_outputs_internally": True}
+    return {}
+
+
 @dataclass(frozen=True)
 class LiteLLMConfig:
     provider: str

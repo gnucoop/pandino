@@ -157,3 +157,37 @@ def test_gemini_as_a_provider_name_keeps_working(monkeypatch):
 
     assert model.model_id == "gemini/gemini-2.5-flash"
     assert model.api_key == "gemini-key"
+
+
+def test_gemini_code_agents_use_structured_outputs():
+    """Gemini 4 returns MALFORMED_FUNCTION_CALL / no text for free-text CodeAgent steps."""
+    from llm.litellm_factory import code_agent_options
+
+    for provider, model_name in (("Google", "gemini-4-hydrogen"), ("Gemini", "gemini-2.5-flash")):
+        model = build_litellm_model(provider=provider, configured_model=model_name, api_key="k")
+        assert code_agent_options(model) == {"use_structured_outputs_internally": True}, provider
+
+    class _Vertex:
+        model_id = "vertex_ai/gemini-4-neon"
+
+    assert code_agent_options(_Vertex()) == {"use_structured_outputs_internally": True}
+
+
+def test_other_code_agents_keep_the_free_text_format():
+    from llm.litellm_factory import code_agent_options
+
+    for provider, model_name in (("Mistral", "mistral-large-latest"), ("Anthropic", "claude-sonnet-5-5"), ("OpenAI", "gpt-5")):
+        model = build_litellm_model(provider=provider, configured_model=model_name, api_key="k")
+        assert code_agent_options(model) == {}, provider
+    assert code_agent_options(object()) == {}
+
+
+def test_a_gemini_code_agent_is_built_with_structured_outputs():
+    from smolagents import CodeAgent
+
+    from llm.litellm_factory import code_agent_options
+
+    model = build_litellm_model(provider="Google", configured_model="gemini-4-hydrogen", api_key="k")
+    agent = CodeAgent(tools=[], model=model, **code_agent_options(model))
+
+    assert agent._use_structured_outputs_internally is True

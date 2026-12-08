@@ -45,7 +45,7 @@ from datachat.tools.sql_engine_tool import SqlEngineTool
 from datachat.tools.top_rows_tool import TopRowsTool
 from datachat.tools.trend_tool import TrendTool
 from datachat.tools.unique_values_tool import UniqueValuesTool
-from llm.litellm_factory import build_litellm_model
+from llm.litellm_factory import build_litellm_model, code_agent_options
 from infrastructure.prompt_utils import load_prompt, render_prompt
 from utils.logging_config import get_request_id
 
@@ -668,6 +668,7 @@ class SmolagentsEngine(DataChatEngine):
             "instructions": instructions,
             "max_steps": self._max_steps,
             "additional_authorized_imports": ["json"],
+            **code_agent_options(model),
         }
 
         try:

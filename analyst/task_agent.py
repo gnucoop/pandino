@@ -65,6 +65,7 @@ from datachat.final_answer_contract import coerce_final_payload, validate_text_o
 from datachat.smolagents_base import SmolagentsEngineBase
 from datachat.sql_datasource import SqlDatasource
 from infrastructure.prompt_utils import load_prompt, render_prompt
+from llm.litellm_factory import code_agent_options
 
 # One input value as the task describes it: enough to know what it holds.
 _INPUT_PREVIEW_CHARS = 300
@@ -191,6 +192,7 @@ class TaskAgentEngine(AnalystModelOptions, SmolagentsEngineBase):
         tools = [*self._extra_tools(), *self._sql_tools(self._sql_datasource)]
         self._final_answer_checks_supported = True
         return CodeAgent(
+            **code_agent_options(model),
             tools=tools,
             model=model,
             instructions=instructions,
