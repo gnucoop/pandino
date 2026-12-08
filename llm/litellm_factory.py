@@ -50,6 +50,7 @@ def build_litellm_model(
     api_key: Optional[str] = None,
     timeout: Optional[float] = None,
     num_retries: Optional[int] = None,
+    reasoning_effort: Optional[str] = None,
 ) -> LiteLLMModel:
     """
     Build a LiteLLMModel using Maui's provider->envvar convention.
@@ -67,6 +68,13 @@ def build_litellm_model(
     - timeout / num_retries: per-call limit in seconds, and how many times
       LiteLLM re-sends a call that timed out or failed to connect. Left to
       LiteLLM's defaults when None.
+    - reasoning_effort: sent as LiteLLM's reasoning_effort on every call when
+      set (see config.REASONING_EFFORTS); when None nothing is sent and the
+      model runs with its provider's default. That default is the provider's,
+      not the model's: DeepSeek V4.1 Flash thinks by default on DeepSeek's API
+      but not on Mistral's, where it reasons only when reasoning_effort is sent.
+      Which values a model accepts is the provider's call too (GLM on Mistral
+      refuses "none"); a refused value fails the call, it is not dropped.
     """
     provider_clean = (provider or "").strip()
     model_clean = (configured_model or "").strip()
@@ -122,9 +130,44 @@ def build_litellm_model(
     if num_retries is not None:
         extra["num_retries"] = num_retries
 
+    sampling: dict = {"temperature": temperature}
+    if reasoning_effort:
+        _check_reasoning_effort_supported(litellm_prefix, model_clean, reasoning_effort)
+        extra["reasoning_effort"] = reasoning_effort
+        # The Anthropic and OpenAI APIs take only their default temperature (1)
+        # while the model thinks, and refuse the call otherwise: leave it unset.
+        if reasoning_effort != "none" and (
+            litellm_prefix == "anthropic" or provider_clean == "OpenAI"
+        ):
+            sampling = {}
+
     return LiteLLMModel(
         model_id=model_id_for_llm,
         api_key=api_key,
-        temperature=temperature,
+        **sampling,
         **extra,
     )
+
+
+def _check_reasoning_effort_supported(
+    litellm_prefix: str, model: str, reasoning_effort: str
+) -> None:
+    """
+    Refuse a reasoning_effort LiteLLM would refuse on every call.
+
+    LiteLLM translates reasoning_effort per provider (Mistral and OpenRouter pass
+    it on, DeepSeek sends thinking, Anthropic and Gemini a thinking budget, Ollama
+    think), but raises UnsupportedParamsError at each call for providers and
+    models without it (e.g. DeepInfra, Groq, gpt-4.1). Raising here makes the
+    engine fail at start-up with the reason logged, instead of at every step.
+    """
+    import litellm
+
+    supported = litellm.get_supported_openai_params(
+        model=model, custom_llm_provider=litellm_prefix
+    ) or []
+    if "reasoning_effort" not in supported:
+        raise ValueError(
+            f"reasoning_effort={reasoning_effort!r} is not supported by "
+            f"{litellm_prefix}/{model}: leave the *_REASONING_EFFORT setting empty for this model"
+        )

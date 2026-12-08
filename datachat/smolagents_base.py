@@ -54,6 +54,8 @@ class SmolagentsEngineBase:
     _provider: str = field(default="", init=False, repr=False)
     _configured_model: str = field(default="", init=False, repr=False)
     _max_steps: int = field(default=12, init=False, repr=False)
+    # Sent as reasoning_effort on every model call; None sends none (provider default).
+    _reasoning_effort: Optional[str] = field(default=None, init=False, repr=False)
     _instructions: str = field(default="", init=False, repr=False)
 
     _final_answer_checks_supported: bool = field(default=False, init=False, repr=False)
@@ -101,7 +103,7 @@ class SmolagentsEngineBase:
         """Per-session filesystem setup; none by default."""
 
     def _init_config(self) -> None:
-        """Set _provider, _configured_model and _max_steps."""
+        """Set _provider, _configured_model and _max_steps, and _reasoning_effort if any."""
         raise NotImplementedError
 
     def _build_instructions(self, datasource: Optional[SqlDatasource] = None) -> str:
@@ -139,6 +141,7 @@ class SmolagentsEngineBase:
                 provider=self._provider,
                 configured_model=self._configured_model,
                 temperature=0.0,
+                reasoning_effort=self._reasoning_effort,
                 **self._model_options(),
             )
         except Exception as e:

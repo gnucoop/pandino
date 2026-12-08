@@ -301,6 +301,10 @@ class InterviewerConfig:
     # accepted, the fixed opening goal question included. Never below 4.
     min_questions: int
 
+    # reasoning_effort sent with every model call (INTERVIEWER_REASONING_EFFORT);
+    # None sends none and leaves the provider's default.
+    reasoning_effort: Optional[str] = None
+
 
 @dataclass(frozen=True)
 class AnalystConfig:
@@ -345,6 +349,13 @@ class AnalystConfig:
     preview_max_chars: int
     max_charts: int
     chart_max_points: int
+
+    # reasoning_effort sent with every model call of the task and chart agents
+    # (ANALYST_REASONING_EFFORT) and of the planner and report agents
+    # (ANALYST_REPORT_REASONING_EFFORT). None sends none and leaves the
+    # provider's default. Not inherited: each goes with its own model.
+    reasoning_effort: Optional[str] = None
+    report_reasoning_effort: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -410,6 +421,35 @@ _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*$")
 def _env_flag(name: str, default: str = "false") -> bool:
     """Read a boolean environment variable."""
     return os.environ.get(name, default).strip().lower() in _TRUTHY
+
+
+# Values a *_REASONING_EFFORT setting may take: the union of what the providers
+# accept. Which of them a given model takes is the provider's call (e.g. DeepSeek
+# on Mistral: none/low/high; GLM on Mistral: low/high/max, never none).
+REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+
+
+def env_reasoning_effort(name: str) -> Optional[str]:
+    """
+    Read a *_REASONING_EFFORT environment variable.
+
+    Unset or empty means None: no reasoning_effort is sent and the model runs
+    with its provider's default, which differs by provider for the same model
+    (DeepSeek V4.1 Flash thinks by default on DeepSeek's API, not on Mistral's).
+    An unknown value is logged and treated as unset.
+    """
+    raw = (os.environ.get(name) or "").strip().lower()
+    if not raw:
+        return None
+    if raw not in REASONING_EFFORTS:
+        logger.error(
+            "event=reasoning_effort_invalid setting=%s value=%s allowed=%s",
+            name,
+            raw,
+            ",".join(REASONING_EFFORTS),
+        )
+        return None
+    return raw
 
 
 def _env_int(name: str, default: int, *, minimum: int, maximum: int) -> int:
@@ -649,6 +689,7 @@ def load_config() -> AppConfig:
         max_turns=_env_int("INTERVIEWER_MAX_TURNS", 12, minimum=3, maximum=50),
         max_notes=_env_int("INTERVIEWER_MAX_NOTES", 30, minimum=1, maximum=200),
         min_questions=_env_int("INTERVIEWER_MIN_QUESTIONS", 4, minimum=4, maximum=10),
+        reasoning_effort=env_reasoning_effort("INTERVIEWER_REASONING_EFFORT"),
     )
 
     analyst_provider = os.environ.get("ANALYST_PROVIDER", models.datachat_provider).strip()
@@ -677,6 +718,8 @@ def load_config() -> AppConfig:
         ),
         max_charts=_env_int("ANALYST_MAX_CHARTS", 20, minimum=1, maximum=100),
         chart_max_points=_env_int("ANALYST_CHART_MAX_POINTS", 500, minimum=10, maximum=5000),
+        reasoning_effort=env_reasoning_effort("ANALYST_REASONING_EFFORT"),
+        report_reasoning_effort=env_reasoning_effort("ANALYST_REPORT_REASONING_EFFORT"),
     )
 
     # A misconfigured SQL datasource disables itself; it does not stop the

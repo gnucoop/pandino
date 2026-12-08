@@ -133,6 +133,7 @@ class TaskAgentEngine(AnalystModelOptions, SmolagentsEngineBase):
         self._provider = self.config.provider
         self._configured_model = self.config.model
         self._max_steps = self.config.task_max_steps
+        self._reasoning_effort = self.config.reasoning_effort
 
     def _build_instructions(self, datasource: Optional[SqlDatasource] = None) -> str:
         template = load_prompt(ANALYST_TASK_SYSTEM_TITLE, default_text=ANALYST_TASK_SYSTEM_DEFAULT)

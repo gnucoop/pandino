@@ -91,6 +91,7 @@ class PlannerAgentEngine(AnalystModelOptions, SmolagentsEngineBase):
         self._provider = self.config.report_provider
         self._configured_model = self.config.report_model
         self._max_steps = self.config.plan_max_steps
+        self._reasoning_effort = self.config.report_reasoning_effort
 
     def _build_instructions(self, datasource: Optional[SqlDatasource] = None) -> str:
         template = load_prompt(ANALYST_PLAN_SYSTEM_TITLE, default_text=ANALYST_PLAN_SYSTEM_DEFAULT)

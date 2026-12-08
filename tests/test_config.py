@@ -504,3 +504,39 @@ def test_anthropic_max_tokens(raw, expected):
     env = {} if raw is None else {"ANTHROPIC_MAX_TOKENS": raw}
     with patch.dict("os.environ", env, clear=True):
         assert anthropic_max_tokens() == expected
+
+
+# ---------------------------------------------------------------------------
+# Reasoning effort
+# ---------------------------------------------------------------------------
+
+
+def test_reasoning_effort_is_unset_by_default():
+    with patch.dict("os.environ", {**REQUIRED_ENV}, clear=True):
+        cfg = load_config()
+
+    assert cfg.interviewer.reasoning_effort is None
+    assert cfg.analyst.reasoning_effort is None
+    assert cfg.analyst.report_reasoning_effort is None
+
+
+def test_reasoning_effort_is_read_per_agent_and_not_inherited():
+    env = {
+        **REQUIRED_ENV,
+        "INTERVIEWER_REASONING_EFFORT": " High ",
+        "ANALYST_REASONING_EFFORT": "low",
+    }
+    with patch.dict("os.environ", env, clear=True):
+        cfg = load_config()
+
+    assert cfg.interviewer.reasoning_effort == "high"
+    assert cfg.analyst.reasoning_effort == "low"
+    assert cfg.analyst.report_reasoning_effort is None
+
+
+def test_unknown_reasoning_effort_is_treated_as_unset(caplog):
+    from config import env_reasoning_effort
+
+    with patch.dict("os.environ", {"ANALYST_REPORT_REASONING_EFFORT": "extreme"}, clear=True):
+        assert env_reasoning_effort("ANALYST_REPORT_REASONING_EFFORT") is None
+    assert "reasoning_effort_invalid" in caplog.text

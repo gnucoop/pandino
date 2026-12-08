@@ -191,3 +191,41 @@ def test_a_gemini_code_agent_is_built_with_structured_outputs():
     agent = CodeAgent(tools=[], model=model, **code_agent_options(model))
 
     assert agent._use_structured_outputs_internally is True
+
+
+def test_reasoning_effort_is_not_sent_by_default():
+    model = build_litellm_model(provider="Mistral", configured_model="deepseek-v4-1-flash-1017", api_key="k")
+    assert "reasoning_effort" not in model.kwargs
+
+
+def test_reasoning_effort_reaches_the_model_and_keeps_mistral_sampling():
+    model = build_litellm_model(
+        provider="Mistral", configured_model="deepseek-v4-1-flash-1017", api_key="k", reasoning_effort="high"
+    )
+    assert model.kwargs == {"temperature": 0.0, "top_p": 1.0, "reasoning_effort": "high"}
+
+
+@pytest.mark.parametrize(
+    ("provider", "model_name"),
+    [("Anthropic", "claude-sonnet-4-5"), ("OpenAI", "gpt-5")],
+)
+def test_thinking_anthropic_and_openai_models_get_no_temperature(provider, model_name):
+    model = build_litellm_model(provider=provider, configured_model=model_name, api_key="k", reasoning_effort="high")
+    assert "temperature" not in model.kwargs
+    assert model.kwargs["reasoning_effort"] == "high"
+
+
+def test_reasoning_effort_none_keeps_the_temperature():
+    model = build_litellm_model(
+        provider="Anthropic", configured_model="claude-sonnet-4-5", api_key="k", reasoning_effort="none"
+    )
+    assert model.kwargs["temperature"] == 0.0
+
+
+@pytest.mark.parametrize(
+    ("provider", "model_name"),
+    [("Deepinfra", "Qwen/Qwen3-32B"), ("Groq", "qwen/qwen3-32b"), ("OpenAI", "gpt-4.1")],
+)
+def test_reasoning_effort_on_a_provider_without_it_fails_at_build(provider, model_name):
+    with pytest.raises(ValueError, match="not supported"):
+        build_litellm_model(provider=provider, configured_model=model_name, api_key="k", reasoning_effort="high")
