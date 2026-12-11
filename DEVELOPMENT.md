@@ -347,8 +347,8 @@ Created by `database_pg.init_db()` (`infrastructure/database_pg.py:107`):
 | Table       | Purpose                                                                                         |
 | ----------- | ----------------------------------------------------------------------------------------------- |
 | `users`     | `id, username, api_key (encrypted), date_valid_until, tokens (≥0)`                              |
-| `logs`      | Per-request token accounting: `user_id, date, token_input, token_output, cost, model, provider` |
-| `costs`     | Time-bounded input/output token pricing per model+provider (used to compute `logs.cost`)        |
+| `logs`      | Token accounting: `user_id, date, token_input, token_output, cost, model, provider`, plus the context columns added since (`service`, `request_id`, `duration_ms`, `source`, origins, prompt-cache counts). One row is one provider consumption, not one request |
+| `costs`     | Time-bounded token pricing per model+provider (input, output and the optional prompt-cache prices) used to compute `logs.cost` |
 | `prompts`   | `title, version, message` — DB-overridable prompt templates                                     |
 | `feedback`  | User thumbs-up/down on answers, optionally linked to `logs.id`                                  |
 | `rag_files` | Tracking of ingested documents (`file_id`, namespace, chunk_count, language)                    |
@@ -1327,6 +1327,28 @@ background ([§11c](#11c-data-analyst)) and marks it `consumed` when the report 
 ready. If the analysis cannot start, the approval still stands and the response's
 `analysis` says why.
 
+### Usage accounting and turn diagnostics
+
+Every `/analysis-interview` turn that actually ran the model is recorded as one Usage
+row with `service="/analysis-interview"`, taken from the run trace the engine keeps
+(`InterviewerEngine.get_last_trace()`, cleared at the start of each `chat()`/`reject()`
+so a call refused before any model run cannot hand back the previous turn's run). The
+trace is kept **before** the answer is judged: a turn whose answer the final-answer
+contract turns down has still consumed tokens and is recorded. A turn that ran no model
+(`approve`, `decline`) or whose run raised leaves no trace and records nothing. Token
+counts absent from the trace are `None` and recorded as zero; a failed user lookup skips
+recording and leaves both the response and the token debit untouched. The same trace is
+written to the `agent_runs` audit channel.
+
+The route also logs its lifecycle on the dedicated `datachat.runtime` channel:
+`interviewer_request_start`, `interviewer_engine_done`, `interviewer_trace_status`
+(whether the trace was present, and whether the audit write and the Usage write
+succeeded) and a terminal `interviewer_request_end` with status, HTTP status, total
+duration, action and error code — emitted on every early-return rejection too. That
+channel does **not** propagate to the root logger; the audit and accounting failure
+warnings use the module logger and do. The other four interviewer endpoints have no
+diagnostics of their own.
+
 ### The brief
 
 `interviewer/brief.py` defines the shape (see its module docstring): `name,
@@ -1518,8 +1540,28 @@ returns one whole run as JSON and `/analysis-report-html` its report, all after
 The report is served with `X-Content-Type-Options: nosniff` and a CSP allowing only its
 inline scripts and Chart.js from jsDelivr.
 
-Each run binds its `run_id` as the logging request id. Usage recording
-(`record_token_consumption`) is not wired yet, because it needs a request context.
+### Usage accounting
+
+Each run binds its `run_id` as the logging request id, and keeps it bound until the
+accounting is written. The run records its provider consumption with
+`usage.recording.record_run_token_consumption()` — the writer for work outside a
+request: it takes the duration explicitly, derives `source` from the user's row and
+registers no response-facing row id.
+
+What is written: **one Usage row per `(provider, model)`** the run actually used, with
+`service="/analysis-run"` whatever started the run (`/start-analysis` or the
+interviewer's approval), `request_id` = the `run_id` and `duration_ms` = the run's own
+wall-clock. Tokens are counted per agent label — task labels carry a `task:` prefix so
+they cannot collide with the `plan`, `report` and `chart` labels — then folded onto the
+model each label runs on (`plan` and `report` on the report model, the rest on the task
+model). A model that consumed nothing writes no row.
+
+The call sits in the run's `finally`, so a **failed or cancelled** run is still
+accounted for what it consumed. It never raises: a failed user lookup or a failed write
+is logged (`analyst_usage_user_lookup_failed`, `analyst_usage_recorded` with
+`db_log_ok=false`, `analyst_usage_failed`) and the run's outcome is unchanged. The
+per-phase `metadata["tokens"]` saved with the report is application state, not
+accounting, and the flat `ANALYST_TOKEN_COST` debit is a third, independent mechanism.
 
 ---
 
