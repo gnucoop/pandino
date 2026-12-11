@@ -45,7 +45,8 @@ from datachat.tools.sql_engine_tool import SqlEngineTool
 from datachat.tools.top_rows_tool import TopRowsTool
 from datachat.tools.trend_tool import TrendTool
 from datachat.tools.unique_values_tool import UniqueValuesTool
-from llm.litellm_factory import build_litellm_model
+from config import env_reasoning_effort
+from llm.litellm_factory import build_litellm_model, code_agent_options
 from infrastructure.prompt_utils import load_prompt, render_prompt
 from utils.logging_config import get_request_id
 
@@ -373,6 +374,8 @@ class SmolagentsEngine(DataChatEngine):
     _provider: str = field(default="", init=False, repr=False)
     _configured_model: str = field(default="", init=False, repr=False)
     _max_steps: int = field(default=12, init=False, repr=False)
+    # Sent as reasoning_effort on every model call; None sends none (provider default).
+    _reasoning_effort: Optional[str] = field(default=None, init=False, repr=False)
     _instructions: str = field(default="", init=False, repr=False)
 
     # Per-run budget for the empty-table guard, reset at the top of chat().
@@ -455,6 +458,7 @@ class SmolagentsEngine(DataChatEngine):
             self._max_steps = max(1, int(os.getenv("DATACHAT_MAX_STEPS", "12")))
         except ValueError:
             self._max_steps = 12
+        self._reasoning_effort = env_reasoning_effort("DATACHAT_REASONING_EFFORT")
 
     def _set_missing_config(self, code: str) -> None:
         self._model = None
@@ -472,8 +476,16 @@ class SmolagentsEngine(DataChatEngine):
                 provider=self._provider,
                 configured_model=self._configured_model,
                 temperature=0.0,
+                reasoning_effort=self._reasoning_effort,
             )
-        except Exception:
+        except Exception as e:
+            # Callers only see a missing model; say why, without the traceback.
+            runtime_logger.error(
+                "event=litellm_model_build_failed engine=smolagents provider=%s model=%s detail=%s",
+                self._provider,
+                self._configured_model,
+                e,
+            )
             return None
 
     def _build_instructions(self, datasource: Optional[SqlDatasource] = None) -> str:
@@ -661,6 +673,7 @@ class SmolagentsEngine(DataChatEngine):
             "instructions": instructions,
             "max_steps": self._max_steps,
             "additional_authorized_imports": ["json"],
+            **code_agent_options(model),
         }
 
         try:
