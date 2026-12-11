@@ -103,6 +103,8 @@ def test_writes_one_priced_row_with_exact_facts_and_derived_context(writes):
             "service": "/datachat",
             "request_id": result["request_id"],
             "source": "dino",
+            "token_input_cache_read": None,
+            "token_input_cache_write": None,
         }
     ]
 

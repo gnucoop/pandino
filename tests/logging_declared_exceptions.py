@@ -179,7 +179,7 @@ DECLARED_EXCEPTIONS: dict[tuple[str, str, str], tuple[int, str]] = {
         "effect.",
     ),
     ("A5c", "infrastructure/database_pg.py", "print_help"): (
-        17,
+        19,
         "This function prints the CLI's help text; stdout output is the "
         "function's entire purpose and print_help() has no caller anywhere "
         "else in the tree.",
@@ -262,5 +262,14 @@ DECLARED_EXCEPTIONS: dict[tuple[str, str, str], tuple[int, str]] = {
         "function's purpose, not a side effect. The FAILED outcome does not "
         "print: it raises RuntimeError instead, same treatment as "
         "add_usage_service_column() per DC-16.",
+    ),
+    ("A5c", "infrastructure/database_pg.py", "_add_fixed_columns"): (
+        2,
+        "Shared body of the CLI-only governed schema commands "
+        "add_usage_cache_token_columns() and add_cost_cache_price_columns(), "
+        "which have no caller anywhere else in the tree: it reports each "
+        "column's CHANGED/UNCHANGED outcome to stdout by design, same as the "
+        "one-column add_usage_*_column() commands. The FAILED outcome does "
+        "not print: it raises RuntimeError instead, per DC-16.",
     ),
 }

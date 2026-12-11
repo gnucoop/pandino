@@ -28,6 +28,9 @@ class ProviderContribution:
     model: str
     token_input: int
     token_output: int
+    # Part of token_input read from / written to the provider's prompt cache.
+    token_input_cache_read: int = 0
+    token_input_cache_write: int = 0
 
 
 def _contributions(create: bool) -> Optional[list[ProviderContribution]]:
@@ -43,7 +46,13 @@ def _contributions(create: bool) -> Optional[list[ProviderContribution]]:
 
 
 def record_provider_contribution(
-    *, provider: str, model: str, token_input: int, token_output: int
+    *,
+    provider: str,
+    model: str,
+    token_input: int,
+    token_output: int,
+    token_input_cache_read: int = 0,
+    token_input_cache_write: int = 0,
 ) -> None:
     """Append one provider call's token consumption, in production order."""
     contributions = _contributions(create=True)
@@ -54,6 +63,8 @@ def record_provider_contribution(
                 model=model,
                 token_input=token_input,
                 token_output=token_output,
+                token_input_cache_read=token_input_cache_read,
+                token_input_cache_write=token_input_cache_write,
             )
         )
 

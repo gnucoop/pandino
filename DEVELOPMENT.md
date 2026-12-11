@@ -347,8 +347,8 @@ Created by `database_pg.init_db()` (`infrastructure/database_pg.py:107`):
 | Table       | Purpose                                                                                         |
 | ----------- | ----------------------------------------------------------------------------------------------- |
 | `users`     | `id, username, api_key (encrypted), date_valid_until, tokens (≥0)`                              |
-| `logs`      | Per-request token accounting: `user_id, date, token_input, token_output, cost, model, provider` |
-| `costs`     | Time-bounded input/output token pricing per model+provider (used to compute `logs.cost`)        |
+| `logs`      | Token accounting: `user_id, date, token_input, token_output, cost, model, provider`, plus the context columns added since (`service`, `request_id`, `duration_ms`, `source`, origins, prompt-cache counts). One row is one provider consumption, not one request |
+| `costs`     | Time-bounded token pricing per model+provider (input, output and the optional prompt-cache prices) used to compute `logs.cost` |
 | `prompts`   | `title, version, message` — DB-overridable prompt templates                                     |
 | `feedback`  | User thumbs-up/down on answers, optionally linked to `logs.id`                                  |
 | `rag_files` | Tracking of ingested documents (`file_id`, namespace, chunk_count, language)                    |
@@ -434,6 +434,8 @@ Exactly these commands are accepted, per `_resolve_cli_command()`
 | `add_usage_embedding_operation_kind_column` | –                       | Add `logs.embedding_operation_kind` if missing   |
 | `add_usage_quantity_origin_column`          | –                       | Add `logs.quantity_origin` if missing            |
 | `add_usage_cost_origin_column`              | –                       | Add `logs.cost_origin` if missing                |
+| `add_usage_cache_token_columns`             | –                       | Add `logs.token_input_cache_read`/`_write` if missing |
+| `add_cost_cache_price_columns`              | –                       | Add `costs.token_input_cache_read_cost`/`_write_cost` if missing |
 
 > ⚠️ `init()` must run before any DB function. `run_cli()` wires this up via
 > `load_dotenv()` + `load_config()` for you — but only for a command it
@@ -483,8 +485,8 @@ therefore creates only whole tables that are absent (this is how
 `operational_events` arrives on an existing instance) and leaves every
 pre-existing table exactly as it was.
 
-The columns added to `logs` and `users` since those tables were first created
-are applied by the governed `add_*_column` commands, one column each:
+The columns added to `logs`, `users` and `costs` since those tables were first
+created are applied by the governed `add_*` commands:
 
 ```bash
 python3 -m infrastructure.database_pg init_db   # creates operational_events if absent
@@ -497,12 +499,32 @@ python3 -m infrastructure.database_pg add_usage_source_column
 python3 -m infrastructure.database_pg add_usage_embedding_operation_kind_column
 python3 -m infrastructure.database_pg add_usage_quantity_origin_column
 python3 -m infrastructure.database_pg add_usage_cost_origin_column
+python3 -m infrastructure.database_pg add_usage_cache_token_columns
+python3 -m infrastructure.database_pg add_cost_cache_price_columns
 ```
 
-That is the complete set: these eight are the only `add_column_if_missing()`
+That is the complete set: these ten are the only `add_column_if_missing()`
 call sites in the module, covering `logs.service`, `logs.request_id`,
 `logs.duration_ms`, `logs.source`, `logs.embedding_operation_kind`,
-`logs.quantity_origin`, `logs.cost_origin` and `users.client`.
+`logs.quantity_origin`, `logs.cost_origin`, `logs.token_input_cache_read`,
+`logs.token_input_cache_write`, `costs.token_input_cache_read_cost`,
+`costs.token_input_cache_write_cost` and `users.client`.
+
+> ⚠️ Run the last two **before** deploying the prompt-cache accounting code:
+> every token Usage row reads the `costs` cache prices and writes the `logs`
+> cache counts, so on a database without those columns every token row fails
+> to record (recording is fail-open: responses still succeed, the rows are lost).
+
+#### Prompt-cache token accounting
+
+`logs.token_input` is the total input. `token_input_cache_read` and
+`token_input_cache_write` are the parts of it the provider read from or wrote
+to its prompt cache, reported by LiteLLM on the DataChat, Agent chat,
+interviewer and analysis-run flows (`llm/litellm_factory.py`
+`CachedUsageLiteLLMModel`). NULL means the flow cannot observe them (the
+LangChain flows). The cost is priced per part (`compute_token_cost()`): a
+`costs` row whose cache prices are NULL prices cached tokens as normal input,
+so its costs are exactly what they were before.
 
 The listed order is the order the commands are declared in the source and in
 `print_help()`. Each command targets one fixed table and column, is
@@ -1305,6 +1327,28 @@ background ([§11c](#11c-data-analyst)) and marks it `consumed` when the report 
 ready. If the analysis cannot start, the approval still stands and the response's
 `analysis` says why.
 
+### Usage accounting and turn diagnostics
+
+Every `/analysis-interview` turn that actually ran the model is recorded as one Usage
+row with `service="/analysis-interview"`, taken from the run trace the engine keeps
+(`InterviewerEngine.get_last_trace()`, cleared at the start of each `chat()`/`reject()`
+so a call refused before any model run cannot hand back the previous turn's run). The
+trace is kept **before** the answer is judged: a turn whose answer the final-answer
+contract turns down has still consumed tokens and is recorded. A turn that ran no model
+(`approve`, `decline`) or whose run raised leaves no trace and records nothing. Token
+counts absent from the trace are `None` and recorded as zero; a failed user lookup skips
+recording and leaves both the response and the token debit untouched. The same trace is
+written to the `agent_runs` audit channel.
+
+The route also logs its lifecycle on the dedicated `datachat.runtime` channel:
+`interviewer_request_start`, `interviewer_engine_done`, `interviewer_trace_status`
+(whether the trace was present, and whether the audit write and the Usage write
+succeeded) and a terminal `interviewer_request_end` with status, HTTP status, total
+duration, action and error code — emitted on every early-return rejection too. That
+channel does **not** propagate to the root logger; the audit and accounting failure
+warnings use the module logger and do. The other four interviewer endpoints have no
+diagnostics of their own.
+
 ### The brief
 
 `interviewer/brief.py` defines the shape (see its module docstring): `name,
@@ -1496,8 +1540,28 @@ returns one whole run as JSON and `/analysis-report-html` its report, all after
 The report is served with `X-Content-Type-Options: nosniff` and a CSP allowing only its
 inline scripts and Chart.js from jsDelivr.
 
-Each run binds its `run_id` as the logging request id. Usage recording
-(`record_token_consumption`) is not wired yet, because it needs a request context.
+### Usage accounting
+
+Each run binds its `run_id` as the logging request id, and keeps it bound until the
+accounting is written. The run records its provider consumption with
+`usage.recording.record_run_token_consumption()` — the writer for work outside a
+request: it takes the duration explicitly, derives `source` from the user's row and
+registers no response-facing row id.
+
+What is written: **one Usage row per `(provider, model)`** the run actually used, with
+`service="/analysis-run"` whatever started the run (`/start-analysis` or the
+interviewer's approval), `request_id` = the `run_id` and `duration_ms` = the run's own
+wall-clock. Tokens are counted per agent label — task labels carry a `task:` prefix so
+they cannot collide with the `plan`, `report` and `chart` labels — then folded onto the
+model each label runs on (`plan` and `report` on the report model, the rest on the task
+model). A model that consumed nothing writes no row.
+
+The call sits in the run's `finally`, so a **failed or cancelled** run is still
+accounted for what it consumed. It never raises: a failed user lookup or a failed write
+is logged (`analyst_usage_user_lookup_failed`, `analyst_usage_recorded` with
+`db_log_ok=false`, `analyst_usage_failed`) and the run's outcome is unchanged. The
+per-phase `metadata["tokens"]` saved with the report is application state, not
+accounting, and the flat `ANALYST_TOKEN_COST` debit is a third, independent mechanism.
 
 ---
 

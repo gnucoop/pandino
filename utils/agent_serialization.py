@@ -4,6 +4,8 @@ from typing import Any, Dict, List
 import ast
 import json
 
+from llm.cached_usage import sum_cache_tokens
+
 def _try_parse_vectors_from_string(s: str) -> list[dict]:
     """
     Handles cases where observations are a string:
@@ -105,12 +107,18 @@ def serialize_runresult(result: Any) -> Dict[str, Any]:
     vectors = _extract_vectors_from_steps(steps)
     tool_calls = _extract_simple_tool_calls(steps)
 
+    # Prompt-cache counts ride on each step's usage (llm.cached_usage), not
+    # on the run's total; they are None whenever the totals are.
+    cache_read, cache_write = sum_cache_tokens(steps) if token_usage is not None else (None, None)
+
     metrics = {
         "duration_ms": round(float(getattr(timing, "duration", 0.0)) * 1000, 2) if timing else None,
         "token_usage": {
             "input": getattr(token_usage, "input_tokens", None),
             "output": getattr(token_usage, "output_tokens", None),
             "total": getattr(token_usage, "total_tokens", None),
+            "cache_read": cache_read,
+            "cache_write": cache_write,
         },
     }
 

@@ -24,6 +24,12 @@ There are two consumption shapes, distinguished by who resolves the money::
         cost=...,
     )
 
+The token operations also take optional ``token_input_cache_read`` and
+``token_input_cache_write``: the part of ``token_input`` the provider read
+from or wrote to its prompt cache, priced at the cost row's cache prices.
+Omitted (``None``) means the flow cannot observe them, and the row stores
+NULL; a LiteLLM flow passes the counts it observed, ``0`` included.
+
 Token consumption made alongside a request's primary one - e.g. a
 provider call inside a DataChat tool - is recorded with
 ``record_additional_token_consumption``, which takes exactly the
@@ -238,6 +244,8 @@ def _persist_token_consumption(
     service: str,
     token_input: int,
     token_output: int,
+    token_input_cache_read: "int | None" = None,
+    token_input_cache_write: "int | None" = None,
     derive_source: "Callable[[int], str | None]" = _derive_source,
 ) -> bool:
     """Validate, price and write one token Usage row, then ``register`` its id.
@@ -256,6 +264,10 @@ def _persist_token_consumption(
     service = _require_non_empty_str("service", service)
     token_input = _require_non_negative_int("token_input", token_input)
     token_output = _require_non_negative_int("token_output", token_output)
+    if token_input_cache_read is not None:
+        token_input_cache_read = _require_non_negative_int("token_input_cache_read", token_input_cache_read)
+    if token_input_cache_write is not None:
+        token_input_cache_write = _require_non_negative_int("token_input_cache_write", token_input_cache_write)
 
     try:
         request_id = get_request_id()
@@ -270,6 +282,8 @@ def _persist_token_consumption(
             service=service,
             request_id=request_id,
             source=source,
+            token_input_cache_read=token_input_cache_read,
+            token_input_cache_write=token_input_cache_write,
         )
 
         # Internal bookkeeping, never the adopter's: registers the row for
@@ -300,6 +314,8 @@ def record_token_consumption(
     service: str,
     token_input: int,
     token_output: int,
+    token_input_cache_read: "int | None" = None,
+    token_input_cache_write: "int | None" = None,
 ) -> bool:
     """Record one token-based provider consumption as a Usage row.
 
@@ -311,6 +327,10 @@ def record_token_consumption(
         record more than one service literal.
     :param token_input: input tokens consumed. ``0`` is valid.
     :param token_output: output tokens produced. ``0`` is valid.
+    :param token_input_cache_read: part of ``token_input`` read from the
+        provider's prompt cache, or ``None`` when the flow cannot observe it.
+    :param token_input_cache_write: part of ``token_input`` written to the
+        provider's prompt cache, or ``None`` when the flow cannot observe it.
     :return: ``True`` when a Usage row was persisted, ``False`` when a
         runtime accounting failure prevented it.
     :raises ValueError: on programmer-contract misuse of any public field.
@@ -329,6 +349,8 @@ def record_token_consumption(
         service=service,
         token_input=token_input,
         token_output=token_output,
+        token_input_cache_read=token_input_cache_read,
+        token_input_cache_write=token_input_cache_write,
     )
 
 
@@ -340,6 +362,8 @@ def record_additional_token_consumption(
     service: str,
     token_input: int,
     token_output: int,
+    token_input_cache_read: "int | None" = None,
+    token_input_cache_write: "int | None" = None,
 ) -> bool:
     """Record a token consumption made alongside the request's primary one.
 
@@ -357,6 +381,8 @@ def record_additional_token_consumption(
         service=service,
         token_input=token_input,
         token_output=token_output,
+        token_input_cache_read=token_input_cache_read,
+        token_input_cache_write=token_input_cache_write,
     )
 
 
@@ -369,6 +395,8 @@ def record_run_token_consumption(
     token_input: int,
     token_output: int,
     duration_ms: int,
+    token_input_cache_read: "int | None" = None,
+    token_input_cache_write: "int | None" = None,
 ) -> bool:
     """Record the token consumption of a background run, outside any request.
 
@@ -394,6 +422,8 @@ def record_run_token_consumption(
         service=service,
         token_input=token_input,
         token_output=token_output,
+        token_input_cache_read=token_input_cache_read,
+        token_input_cache_write=token_input_cache_write,
         derive_source=_source_from_user_row,
     )
 

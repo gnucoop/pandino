@@ -52,6 +52,8 @@ def test_build_insert_token_log_query_includes_service_column_and_param():
         None,
         None,
         None,
+        None,
+        None,
     )
 
 
@@ -114,7 +116,7 @@ class _FakeConnection:
 
 
 def test_log_token_usage_persists_provided_service_as_insert_param(monkeypatch):
-    cursor = _FakeCursor(cost_row=(0.001, 0.002), log_id_row=(77,))
+    cursor = _FakeCursor(cost_row=(0.001, 0.002, None, None), log_id_row=(77,))
     monkeypatch.setattr(database_pg, "connect", lambda: _FakeConnection(cursor))
 
     log_id = database_pg.log_token_usage(
@@ -139,7 +141,7 @@ def test_log_token_usage_persists_provided_service_as_insert_param(monkeypatch):
 
 
 def test_log_token_usage_persists_none_source_as_none(monkeypatch):
-    cursor = _FakeCursor(cost_row=(0.001, 0.002), log_id_row=(78,))
+    cursor = _FakeCursor(cost_row=(0.001, 0.002, None, None), log_id_row=(78,))
     monkeypatch.setattr(database_pg, "connect", lambda: _FakeConnection(cursor))
 
     log_id = database_pg.log_token_usage(
@@ -207,7 +209,7 @@ class _FakeAdminConnection:
 
 def test_get_logs_for_admin_maps_non_null_service_through_unchanged(monkeypatch):
     rows = [
-        (1, 10, "alice", "2026-08-12 00:00:00", 5, 3, 0.01, "gpt-4", "openai", "/datachat", "9bf218009db0127d", 18308, "dino"),
+        (1, 10, "alice", "2026-08-12 00:00:00", 5, 3, 0.01, "gpt-4", "openai", "/datachat", "9bf218009db0127d", 18308, "dino", None, None),
     ]
     cursor = _FakeAdminCursor(rows, total=1)
     monkeypatch.setattr(database_pg, "connect", lambda: _FakeAdminConnection(cursor))
@@ -219,7 +221,7 @@ def test_get_logs_for_admin_maps_non_null_service_through_unchanged(monkeypatch)
 
 def test_get_logs_for_admin_maps_historical_null_service_to_n_a(monkeypatch):
     rows = [
-        (1, 10, "alice", "2026-08-12 00:00:00", 5, 3, 0.01, "gpt-4", "openai", None, None, None, None),
+        (1, 10, "alice", "2026-08-12 00:00:00", 5, 3, 0.01, "gpt-4", "openai", None, None, None, None, None, None),
     ]
     cursor = _FakeAdminCursor(rows, total=1)
     monkeypatch.setattr(database_pg, "connect", lambda: _FakeAdminConnection(cursor))
@@ -233,7 +235,7 @@ def test_get_logs_for_admin_maps_historical_null_service_to_n_a(monkeypatch):
 
 def test_get_logs_for_admin_maps_non_null_request_id_and_duration_through_unchanged(monkeypatch):
     rows = [
-        (1, 10, "alice", "2026-08-12 00:00:00", 5, 3, 0.01, "gpt-4", "openai", "/agentchat", "9bf218009db0127d", 18308, "dino"),
+        (1, 10, "alice", "2026-08-12 00:00:00", 5, 3, 0.01, "gpt-4", "openai", "/agentchat", "9bf218009db0127d", 18308, "dino", None, None),
     ]
     cursor = _FakeAdminCursor(rows, total=1)
     monkeypatch.setattr(database_pg, "connect", lambda: _FakeAdminConnection(cursor))
@@ -246,7 +248,7 @@ def test_get_logs_for_admin_maps_non_null_request_id_and_duration_through_unchan
 
 def test_get_logs_for_admin_maps_historical_null_request_id_and_duration_to_n_a(monkeypatch):
     rows = [
-        (1, 10, "alice", "2026-08-12 00:00:00", 5, 3, 0.01, "gpt-4", "openai", "/agentchat", None, None, "dino"),
+        (1, 10, "alice", "2026-08-12 00:00:00", 5, 3, 0.01, "gpt-4", "openai", "/agentchat", None, None, "dino", None, None),
     ]
     cursor = _FakeAdminCursor(rows, total=1)
     monkeypatch.setattr(database_pg, "connect", lambda: _FakeAdminConnection(cursor))
@@ -259,7 +261,7 @@ def test_get_logs_for_admin_maps_historical_null_request_id_and_duration_to_n_a(
 
 def test_get_logs_for_admin_preserves_real_zero_duration_ms(monkeypatch):
     rows = [
-        (1, 10, "alice", "2026-08-12 00:00:00", 5, 3, 0.01, "gpt-4", "openai", "/agentchat", "9bf218009db0127d", 0, "dino"),
+        (1, 10, "alice", "2026-08-12 00:00:00", 5, 3, 0.01, "gpt-4", "openai", "/agentchat", "9bf218009db0127d", 0, "dino", None, None),
     ]
     cursor = _FakeAdminCursor(rows, total=1)
     monkeypatch.setattr(database_pg, "connect", lambda: _FakeAdminConnection(cursor))
@@ -271,7 +273,7 @@ def test_get_logs_for_admin_preserves_real_zero_duration_ms(monkeypatch):
 
 def test_get_logs_for_admin_maps_non_null_source_through_unchanged(monkeypatch):
     rows = [
-        (1, 10, "alice", "2026-08-12 00:00:00", 5, 3, 0.01, "gpt-4", "openai", "/agentchat", "9bf218009db0127d", 18308, "coopi"),
+        (1, 10, "alice", "2026-08-12 00:00:00", 5, 3, 0.01, "gpt-4", "openai", "/agentchat", "9bf218009db0127d", 18308, "coopi", None, None),
     ]
     cursor = _FakeAdminCursor(rows, total=1)
     monkeypatch.setattr(database_pg, "connect", lambda: _FakeAdminConnection(cursor))
@@ -283,7 +285,7 @@ def test_get_logs_for_admin_maps_non_null_source_through_unchanged(monkeypatch):
 
 def test_get_logs_for_admin_maps_historical_null_source_to_n_a(monkeypatch):
     rows = [
-        (1, 10, "alice", "2026-08-12 00:00:00", 5, 3, 0.01, "gpt-4", "openai", "/agentchat", "9bf218009db0127d", 18308, None),
+        (1, 10, "alice", "2026-08-12 00:00:00", 5, 3, 0.01, "gpt-4", "openai", "/agentchat", "9bf218009db0127d", 18308, None, None, None),
     ]
     cursor = _FakeAdminCursor(rows, total=1)
     monkeypatch.setattr(database_pg, "connect", lambda: _FakeAdminConnection(cursor))
@@ -421,7 +423,7 @@ def test_log_token_usage_closes_connection_when_insert_returns_no_id(monkeypatch
         def fetchone(self):
             calls["n"] += 1
             if calls["n"] == 1:
-                return (0.001, 0.002)  # cost row
+                return (0.001, 0.002, None, None)  # cost row
             return None  # INSERT ... RETURNING id yields nothing
 
     cursor = _Cursor()

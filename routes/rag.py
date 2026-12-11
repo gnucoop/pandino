@@ -281,6 +281,8 @@ def agentchat() -> Response | tuple[Response, int]:
                 service="/agentchat",
                 token_input=token_input,
                 token_output=token_output,
+                token_input_cache_read=token_metrics.get("cache_read"),
+                token_input_cache_write=token_metrics.get("cache_write"),
             ):
                 # Preserve the existing response contract without exposing row identity
                 # through the recording API.

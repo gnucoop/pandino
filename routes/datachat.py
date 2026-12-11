@@ -177,6 +177,8 @@ def _flush_provider_contributions(user_email: str) -> None:
             service="/datachat",
             token_input=contribution.token_input,
             token_output=contribution.token_output,
+            token_input_cache_read=contribution.token_input_cache_read,
+            token_input_cache_write=contribution.token_input_cache_write,
         )
 
 
@@ -646,6 +648,8 @@ def dataChat() -> Response | tuple[Response, int]:
                         service="/datachat",
                         token_input=token_input,
                         token_output=token_output,
+                        token_input_cache_read=token_metrics.get("cache_read"),
+                        token_input_cache_write=token_metrics.get("cache_write"),
                     )
 
                     if db_log_ok:

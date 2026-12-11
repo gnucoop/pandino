@@ -91,6 +91,8 @@ def test_operation_exposes_no_request_id_or_source_parameter():
         "service",
         "token_input",
         "token_output",
+        "token_input_cache_read",
+        "token_input_cache_write",
     }
 
 
