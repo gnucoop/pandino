@@ -1,3 +1,5 @@
+import logging
+
 import pytest
 from unittest.mock import patch
 
@@ -498,12 +500,46 @@ from config import anthropic_max_tokens  # noqa: E402
 
 @pytest.mark.parametrize(
     "raw, expected",
-    [(None, 8192), ("", 8192), ("16000", 16000), (" 2048 ", 2048), ("0", 8192), ("-5", 8192), ("lots", 8192)],
+    [
+        # Unset or empty: Maui pins no limit of its own.
+        (None, None),
+        ("", None),
+        ("   ", None),
+        # A configured limit is used as given.
+        ("16000", 16000),
+        (" 2048 ", 2048),
+        # Invalid: logged and treated as unset, never replaced by a default.
+        ("0", None),
+        ("-5", None),
+        ("lots", None),
+    ],
 )
 def test_anthropic_max_tokens(raw, expected):
     env = {} if raw is None else {"ANTHROPIC_MAX_TOKENS": raw}
     with patch.dict("os.environ", env, clear=True):
         assert anthropic_max_tokens() == expected
+
+
+@pytest.mark.parametrize("raw", ["0", "-5", "lots"])
+def test_an_invalid_anthropic_max_tokens_is_logged(raw, caplog):
+    with patch.dict("os.environ", {"ANTHROPIC_MAX_TOKENS": raw}, clear=True):
+        with caplog.at_level(logging.ERROR):
+            assert anthropic_max_tokens() is None
+
+    assert any("event=anthropic_max_tokens_invalid" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("raw", [None, "", "lots"])
+def test_no_valid_anthropic_max_tokens_omits_the_argument(raw):
+    """Not max_tokens=None: the argument must be absent, so the library decides."""
+    from infrastructure.ai import _anthropic_max_tokens_kwarg
+
+    env = {} if raw is None else {"ANTHROPIC_MAX_TOKENS": raw}
+    with patch.dict("os.environ", env, clear=True):
+        assert _anthropic_max_tokens_kwarg() == {}
+
+    with patch.dict("os.environ", {"ANTHROPIC_MAX_TOKENS": "4096"}, clear=True):
+        assert _anthropic_max_tokens_kwarg() == {"max_tokens": 4096}
 
 
 # ---------------------------------------------------------------------------

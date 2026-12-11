@@ -53,29 +53,31 @@ COMPATIBLE_PROVIDERS: dict[str, tuple[str, str]] = {
 COMPATIBLE_PROVIDER_NO_KEY = "not-needed"
 
 
-# Anthropic's API requires max_tokens on every request; LangChain and LiteLLM
-# both default it to 4096, which cuts long answers short. Used for the
-# "Anthropic" and "AnthropicCompatible" providers on both paths. Kept at a
-# value non-streaming requests accept; ANTHROPIC_MAX_TOKENS overrides it.
-ANTHROPIC_DEFAULT_MAX_TOKENS = 8192
+# Anthropic's API requires max_tokens on every request. Maui sets no default of
+# its own: unset, the limit is the one LangChain and LiteLLM pick for the model
+# (each reads the model's own maximum output, with a fallback for model names it
+# does not know). ANTHROPIC_MAX_TOKENS pins it instead, for the "Anthropic" and
+# "AnthropicCompatible" providers on both paths - a deployment needs it when the
+# library's choice does not suit its models or its gateway.
 
 
-def anthropic_max_tokens() -> int:
-    """The max_tokens sent to Anthropic models (ANTHROPIC_MAX_TOKENS, default 8192)."""
+def anthropic_max_tokens() -> Optional[int]:
+    """
+    The max_tokens to send to Anthropic models, or None to send none.
+
+    None means the caller omits the argument entirely (not max_tokens=None), so
+    the library picks the limit. An invalid value is logged and treated as unset.
+    """
     raw = (os.environ.get("ANTHROPIC_MAX_TOKENS") or "").strip()
     if not raw:
-        return ANTHROPIC_DEFAULT_MAX_TOKENS
+        return None
     try:
         value = int(raw)
     except ValueError:
         value = 0
     if value < 1:
-        logger.error(
-            "event=anthropic_max_tokens_invalid value=%r default=%d",
-            raw,
-            ANTHROPIC_DEFAULT_MAX_TOKENS,
-        )
-        return ANTHROPIC_DEFAULT_MAX_TOKENS
+        logger.error("event=anthropic_max_tokens_invalid value=%r action=ignored", raw)
+        return None
     return value
 
 

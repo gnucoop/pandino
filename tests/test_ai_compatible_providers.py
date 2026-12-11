@@ -72,18 +72,35 @@ def _payload(llm):
 
 
 @pytest.mark.parametrize("provider", ["Anthropic", "AnthropicCompatible"])
-def test_anthropic_request_has_no_seed_and_a_larger_max_tokens(env, provider):
+def test_anthropic_request_has_no_seed(env, provider):
+    """Anthropic's API has no seed parameter; sending one is refused."""
     env.setenv("ANTHROPIC_COMPATIBLE_BASE_URL", "https://gateway.internal")
 
-    payload = _payload(choose_llm(provider, "claude-sonnet-5-5"))
-
-    assert "seed" not in payload
-    assert payload["max_tokens"] == 8192
+    assert "seed" not in _payload(choose_llm(provider, "claude-sonnet-5-5"))
 
 
-def test_anthropic_max_tokens_can_be_overridden(env):
+@pytest.mark.parametrize("provider", ["Anthropic", "AnthropicCompatible"])
+@pytest.mark.parametrize("raw", [None, "", "0", "-5", "lots"])
+def test_unset_or_invalid_anthropic_max_tokens_leaves_the_library_in_charge(
+    env, provider, raw
+):
+    """Maui pins no limit: ChatAnthropic fills in the model's own maximum output."""
+    env.setenv("ANTHROPIC_COMPATIBLE_BASE_URL", "https://gateway.internal")
+    if raw is not None:
+        env.setenv("ANTHROPIC_MAX_TOKENS", raw)
+
+    # claude-sonnet-4-5 is in langchain-anthropic's model profiles (64000); a
+    # gateway's own model name is not, and falls back to 4096.
+    assert _payload(choose_llm(provider, "claude-sonnet-4-5"))["max_tokens"] == 64000
+    assert _payload(choose_llm(provider, "Qwen/Qwen3-32B"))["max_tokens"] == 4096
+
+
+@pytest.mark.parametrize("provider", ["Anthropic", "AnthropicCompatible"])
+def test_a_configured_anthropic_max_tokens_is_sent(env, provider):
+    env.setenv("ANTHROPIC_COMPATIBLE_BASE_URL", "https://gateway.internal")
     env.setenv("ANTHROPIC_MAX_TOKENS", "16000")
-    assert _payload(choose_llm("Anthropic", "m"))["max_tokens"] == 16000
+
+    assert _payload(choose_llm(provider, "claude-sonnet-4-5"))["max_tokens"] == 16000
 
 
 def test_openai_compatible_still_sends_seed(env):

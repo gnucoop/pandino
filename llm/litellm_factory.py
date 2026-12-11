@@ -145,8 +145,11 @@ def build_litellm_model(
         litellm_prefix = LITELLM_PROVIDER_PREFIXES.get(provider_clean, provider_clean.lower())
         model_id_for_llm = f"{litellm_prefix}/{model_clean}"
     if model_id_for_llm.startswith("anthropic/"):
-        # LiteLLM defaults Anthropic's required max_tokens to 4096.
-        extra["max_tokens"] = anthropic_max_tokens()
+        # Anthropic requires max_tokens. Sent only when ANTHROPIC_MAX_TOKENS pins
+        # it; otherwise LiteLLM fills in the model's own maximum output.
+        max_tokens = anthropic_max_tokens()
+        if max_tokens is not None:
+            extra["max_tokens"] = max_tokens
 
     # Mistral treats temperature 0 as greedy sampling and then requires top_p == 1;
     # newer models (e.g. mistral-large-4) default top_p to something else when it is

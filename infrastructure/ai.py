@@ -32,6 +32,17 @@ load_dotenv()  # Load environment variables from .env file
 logger = logging.getLogger(__name__)
 
 
+def _anthropic_max_tokens_kwarg() -> dict:
+    """
+    ``{"max_tokens": n}`` when ANTHROPIC_MAX_TOKENS pins a limit, else ``{}``.
+
+    Empty on purpose rather than ``max_tokens=None``: ChatAnthropic reads the
+    model's own maximum output when the argument is absent.
+    """
+    max_tokens = anthropic_max_tokens()
+    return {} if max_tokens is None else {"max_tokens": max_tokens}
+
+
 def choose_llm(
     llm_type: str,
     model: str,
@@ -106,7 +117,7 @@ def choose_llm(
             temperature=temperature,
             api_key=SecretStr(api_key or os.getenv("ANTHROPIC_API_KEY") or ""),
             # Anthropic's API has no seed parameter: sending one is refused.
-            max_tokens=anthropic_max_tokens(),
+            **_anthropic_max_tokens_kwarg(),
             stop=None,
             timeout=None,
         )
@@ -149,7 +160,7 @@ def choose_llm(
                 or os.getenv("ANTHROPIC_COMPATIBLE_API_KEY")
                 or COMPATIBLE_PROVIDER_NO_KEY
             ),
-            max_tokens=anthropic_max_tokens(),
+            **_anthropic_max_tokens_kwarg(),
             stop=None,
             timeout=None,
         )

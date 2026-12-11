@@ -66,10 +66,7 @@ def test_compatible_provider_uses_vendor_prefix_and_configured_base_url(
     assert model.model_id == f"{prefix}/Qwen/Qwen3-32B"
     assert model.api_base == "http://llm.internal:8000/v1"
     assert model.api_key == "compat-key"
-    expected = {"temperature": 0.0}
-    if prefix == "anthropic":
-        expected["max_tokens"] = 8192
-    assert model.kwargs == expected
+    assert model.kwargs == {"temperature": 0.0}
 
 
 @pytest.mark.parametrize("provider", ["OpenAICompatible", "AnthropicCompatible"])
@@ -112,19 +109,47 @@ def test_native_providers_still_get_no_api_base():
 # --- Anthropic max_tokens ------------------------------------------------------
 
 
-def test_anthropic_gets_a_larger_max_tokens_than_litellms_4096(no_compatible_env):
-    model = build_litellm_model(provider="Anthropic", configured_model="claude-sonnet-5-5", api_key="k")
-    assert model.model_id == "anthropic/claude-sonnet-5-5"
-    assert model.kwargs == {"temperature": 0.0, "max_tokens": 8192}
+@pytest.mark.parametrize("provider", ["Anthropic", "AnthropicCompatible"])
+@pytest.mark.parametrize("raw", [None, "", "0", "-5", "lots"])
+def test_unset_or_invalid_anthropic_max_tokens_sends_none(no_compatible_env, provider, raw):
+    """Maui pins no limit of its own: the argument is absent, not None."""
+    no_compatible_env.setenv("ANTHROPIC_COMPATIBLE_BASE_URL", "https://gateway.internal")
+    if raw is not None:
+        no_compatible_env.setenv("ANTHROPIC_MAX_TOKENS", raw)
+
+    model = build_litellm_model(provider=provider, configured_model="claude-sonnet-5-5", api_key="k")
+
+    assert "max_tokens" not in model.kwargs
 
 
-def test_anthropic_max_tokens_can_be_overridden(no_compatible_env):
+@pytest.mark.parametrize("provider", ["Anthropic", "AnthropicCompatible"])
+def test_a_configured_anthropic_max_tokens_is_sent(no_compatible_env, provider):
+    no_compatible_env.setenv("ANTHROPIC_COMPATIBLE_BASE_URL", "https://gateway.internal")
     no_compatible_env.setenv("ANTHROPIC_MAX_TOKENS", "16000")
-    model = build_litellm_model(provider="Anthropic", configured_model="m", api_key="k")
+
+    model = build_litellm_model(provider=provider, configured_model="m", api_key="k")
+
     assert model.kwargs["max_tokens"] == 16000
 
 
+@pytest.mark.parametrize(
+    ("model_name", "expected"),
+    [
+        # A model LiteLLM knows: its own maximum output.
+        ("claude-sonnet-4-5", 64000),
+        # A gateway's own model name, absent from LiteLLM's cost map.
+        ("Qwen/Qwen3-32B", 128000),
+    ],
+)
+def test_litellm_fills_in_a_limit_when_maui_sends_none(model_name, expected):
+    """What delegating costs: LiteLLM picks the limit, and it is never missing."""
+    from litellm.llms.anthropic.chat.transformation import AnthropicConfig
+
+    assert AnthropicConfig.get_max_tokens_for_model(model_name, "anthropic") == expected
+
+
 def test_other_providers_get_no_max_tokens(no_compatible_env):
+    no_compatible_env.setenv("ANTHROPIC_MAX_TOKENS", "16000")
     for provider in ("OpenAI", "Deepinfra", "Mistral"):
         model = build_litellm_model(provider=provider, configured_model="m", api_key="k")
         assert "max_tokens" not in model.kwargs, provider
