@@ -359,6 +359,8 @@ def test_datachat_states_only_consumption_facts_to_the_boundary(monkeypatch):
         "service": "/datachat",
         "token_input": 0,
         "token_output": 0,
+        "token_input_cache_read": None,
+        "token_input_cache_write": None,
     }
 
 

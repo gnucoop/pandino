@@ -92,6 +92,8 @@ def test_contribution_carries_consumption_facts_only():
         "model",
         "token_input",
         "token_output",
+        "token_input_cache_read",
+        "token_input_cache_write",
     ]
 
 

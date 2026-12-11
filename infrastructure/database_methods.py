@@ -399,17 +399,20 @@ def build_get_token_cost_query(
     provider: str, model: str, current_date: str
 ) -> Tuple[sql.Composed, Tuple[str, str, str, str]]:
     """
-    Builds a query to fetch token input/output cost for a specific provider and model, valid on current_date.
+    Builds a query to fetch the token prices for a specific provider and model, valid on current_date:
+    input, output, cache read and cache write (the last two NULL when not set).
 
     :return: Tuple of SQL query and parameters.
     """
     query = sql.SQL(
-        "SELECT {in_cost}, {out_cost} FROM {table} "
+        "SELECT {in_cost}, {out_cost}, {cache_read_cost}, {cache_write_cost} FROM {table} "
         "WHERE {col_provider} = %s AND {col_model} = %s "
         "AND {col_start} <= %s AND {col_end} >= %s"
     ).format(
         in_cost=sql.Identifier("token_input_cost"),
         out_cost=sql.Identifier("token_output_cost"),
+        cache_read_cost=sql.Identifier("token_input_cache_read_cost"),
+        cache_write_cost=sql.Identifier("token_input_cache_write_cost"),
         table=sql.Identifier("costs"),
         col_provider=sql.Identifier("provider"),
         col_model=sql.Identifier("model"),
@@ -433,6 +436,8 @@ def build_insert_token_log_query(
     embedding_operation_kind: Optional[str] = None,
     quantity_origin: Optional[str] = None,
     cost_origin: Optional[str] = None,
+    token_input_cache_read: Optional[int] = None,
+    token_input_cache_write: Optional[int] = None,
 ) -> Tuple[sql.Composed, Tuple[Any, ...]]:
     """
     Builds a SQL query to insert a new usage log into the 'logs' table
@@ -443,11 +448,14 @@ def build_insert_token_log_query(
     builder does not validate them; the vocabulary is owned above the
     database boundary.
 
+    The two prompt-cache counts are the part of token_input read from and
+    written to the provider's cache; NULL means "not reported".
+
     :return: Tuple of SQL query and parameters.
     """
     query = sql.SQL(
-        "INSERT INTO {table} ({col_date}, {col_user}, {col_in}, {col_out}, {col_cost}, {col_model}, {col_provider}, {col_service}, {col_request_id}, {col_source}, {col_op_kind}, {col_quantity_origin}, {col_cost_origin}) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+        "INSERT INTO {table} ({col_date}, {col_user}, {col_in}, {col_out}, {col_cost}, {col_model}, {col_provider}, {col_service}, {col_request_id}, {col_source}, {col_op_kind}, {col_quantity_origin}, {col_cost_origin}, {col_cache_read}, {col_cache_write}) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
         "RETURNING id"
     ).format(
         table=sql.Identifier("logs"),
@@ -464,6 +472,8 @@ def build_insert_token_log_query(
         col_op_kind=sql.Identifier("embedding_operation_kind"),
         col_quantity_origin=sql.Identifier("quantity_origin"),
         col_cost_origin=sql.Identifier("cost_origin"),
+        col_cache_read=sql.Identifier("token_input_cache_read"),
+        col_cache_write=sql.Identifier("token_input_cache_write"),
     )
     params = (
         date,
@@ -479,6 +489,8 @@ def build_insert_token_log_query(
         embedding_operation_kind,
         quantity_origin,
         cost_origin,
+        token_input_cache_read,
+        token_input_cache_write,
     )
     return query, params
 
@@ -592,7 +604,8 @@ def build_get_logs_for_admin_query(
         """
         SELECT l.id, l.user_id, u.username, l.date, l.token_input,
                l.token_output, l.cost, l.model, l.provider, l.service,
-               l.request_id, l.duration_ms, l.source
+               l.request_id, l.duration_ms, l.source,
+               l.token_input_cache_read, l.token_input_cache_write
         FROM {logs} l
         LEFT JOIN {users} u ON l.user_id = u.id
         {where_clause}
@@ -1046,6 +1059,8 @@ def build_add_cost_query(
     token_output_cost: float,
     start_date_valid: str,
     end_date_valid: str,
+    token_input_cache_read_cost: Optional[float] = None,
+    token_input_cache_write_cost: Optional[float] = None,
 ) -> Tuple[sql.Composed, Tuple[Any, ...]]:
     """
     Builds a SQL query to insert a new cost entry into the 'costs' table.
@@ -1056,11 +1071,16 @@ def build_add_cost_query(
     :param token_output_cost: Cost per output token.
     :param start_date_valid: Start date of validity.
     :param end_date_valid: End date of validity.
+    :param token_input_cache_read_cost: Cost per input token read from the prompt
+        cache; None (NULL) prices them as normal input tokens.
+    :param token_input_cache_write_cost: Cost per input token written to the prompt
+        cache; None (NULL) prices them as normal input tokens.
     :return: Tuple with SQL query and parameters.
     """
     query = sql.SQL(
-        "INSERT INTO {table} ({col_model}, {col_provider}, {col_in_cost}, {col_out_cost}, {col_start}, {col_end}) "
-        "VALUES (%s, %s, %s, %s, %s, %s)"
+        "INSERT INTO {table} ({col_model}, {col_provider}, {col_in_cost}, {col_out_cost}, {col_start}, {col_end}, "
+        "{col_cache_read_cost}, {col_cache_write_cost}) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)"
     ).format(
         table=sql.Identifier("costs"),
         col_model=sql.Identifier("model"),
@@ -1069,6 +1089,8 @@ def build_add_cost_query(
         col_out_cost=sql.Identifier("token_output_cost"),
         col_start=sql.Identifier("start_date_valid"),
         col_end=sql.Identifier("end_date_valid"),
+        col_cache_read_cost=sql.Identifier("token_input_cache_read_cost"),
+        col_cache_write_cost=sql.Identifier("token_input_cache_write_cost"),
     )
     params = (
         model,
@@ -1077,6 +1099,8 @@ def build_add_cost_query(
         token_output_cost,
         start_date_valid,
         end_date_valid,
+        token_input_cache_read_cost,
+        token_input_cache_write_cost,
     )
     return query, params
 
@@ -1089,6 +1113,8 @@ def build_update_cost_query(
     token_output_cost: float,
     start_date_valid: str,
     end_date_valid: str,
+    token_input_cache_read_cost: Optional[float] = None,
+    token_input_cache_write_cost: Optional[float] = None,
 ) -> Tuple[sql.Composed, Tuple[Any, ...]]:
     """
     Builds a SQL query to update a cost entry.
@@ -1100,12 +1126,15 @@ def build_update_cost_query(
     :param token_output_cost: New output token cost.
     :param start_date_valid: New start date.
     :param end_date_valid: New end date.
+    :param token_input_cache_read_cost: New cache-read input token cost, or None.
+    :param token_input_cache_write_cost: New cache-write input token cost, or None.
     :return: Tuple of SQL query and parameters.
     """
     query = sql.SQL(
         "UPDATE {table} SET {col_model} = %s, {col_provider} = %s, "
         "{col_in_cost} = %s, {col_out_cost} = %s, "
-        "{col_start} = %s, {col_end} = %s "
+        "{col_start} = %s, {col_end} = %s, "
+        "{col_cache_read_cost} = %s, {col_cache_write_cost} = %s "
         "WHERE {col_id} = %s"
     ).format(
         table=sql.Identifier("costs"),
@@ -1115,6 +1144,8 @@ def build_update_cost_query(
         col_out_cost=sql.Identifier("token_output_cost"),
         col_start=sql.Identifier("start_date_valid"),
         col_end=sql.Identifier("end_date_valid"),
+        col_cache_read_cost=sql.Identifier("token_input_cache_read_cost"),
+        col_cache_write_cost=sql.Identifier("token_input_cache_write_cost"),
         col_id=sql.Identifier("id"),
     )
     params = (
@@ -1124,6 +1155,8 @@ def build_update_cost_query(
         token_output_cost,
         start_date_valid,
         end_date_valid,
+        token_input_cache_read_cost,
+        token_input_cache_write_cost,
         cost_id,
     )
     return query, params
@@ -1149,7 +1182,8 @@ def build_get_all_costs_query() -> Tuple[sql.Composed, Tuple[()]]:
     :return: Tuple with SQL query and empty parameter tuple.
     """
     query = sql.SQL(
-        "SELECT {id}, {model}, {provider}, {in_cost}, {out_cost}, {start}, {end} "
+        "SELECT {id}, {model}, {provider}, {in_cost}, {out_cost}, {start}, {end}, "
+        "{cache_read_cost}, {cache_write_cost} "
         "FROM {table} ORDER BY {id} ASC"
     ).format(
         id=sql.Identifier("id"),
@@ -1159,6 +1193,8 @@ def build_get_all_costs_query() -> Tuple[sql.Composed, Tuple[()]]:
         out_cost=sql.Identifier("token_output_cost"),
         start=sql.Identifier("start_date_valid"),
         end=sql.Identifier("end_date_valid"),
+        cache_read_cost=sql.Identifier("token_input_cache_read_cost"),
+        cache_write_cost=sql.Identifier("token_input_cache_write_cost"),
         table=sql.Identifier("costs"),
     )
     return query, ()
@@ -1172,7 +1208,8 @@ def build_get_cost_by_id_query(cost_id: int) -> Tuple[sql.Composed, Tuple[int]]:
     :return: Tuple of SQL query and parameters.
     """
     query = sql.SQL(
-        "SELECT {id}, {model}, {provider}, {in_cost}, {out_cost}, {start}, {end} "
+        "SELECT {id}, {model}, {provider}, {in_cost}, {out_cost}, {start}, {end}, "
+        "{cache_read_cost}, {cache_write_cost} "
         "FROM {table} WHERE {id} = %s"
     ).format(
         id=sql.Identifier("id"),
@@ -1182,6 +1219,8 @@ def build_get_cost_by_id_query(cost_id: int) -> Tuple[sql.Composed, Tuple[int]]:
         out_cost=sql.Identifier("token_output_cost"),
         start=sql.Identifier("start_date_valid"),
         end=sql.Identifier("end_date_valid"),
+        cache_read_cost=sql.Identifier("token_input_cache_read_cost"),
+        cache_write_cost=sql.Identifier("token_input_cache_write_cost"),
         table=sql.Identifier("costs"),
     )
     return query, (cost_id,)

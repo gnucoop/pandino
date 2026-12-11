@@ -4,6 +4,8 @@ from typing import Optional
 
 from smolagents import LiteLLMModel
 
+from llm.cached_usage import CachedTokenUsage, cache_token_counts
+
 
 # Maui provider names whose LiteLLM prefix is not their lowercased name.
 # "Google" is Google AI Studio (the Gemini API, key in GOOGLE_API_KEY), the
@@ -42,6 +44,35 @@ class LiteLLMConfig:
     temperature: float = 0.0
 
 
+class CachedUsageLiteLLMModel(LiteLLMModel):
+    """
+    LiteLLMModel whose replies also count the input tokens read from and
+    written to the provider's prompt cache.
+
+    smolagents keeps the full LiteLLM response on ``ChatMessage.raw`` but
+    reduces ``token_usage`` to input/output totals. This puts a
+    ``CachedTokenUsage`` there instead, so every agent step (and every direct
+    ``generate()`` call, such as a DataChat tool's) carries the cache counts.
+    The input/output totals are unchanged.
+
+    Streaming (``generate_stream``) is not covered: no Maui agent streams.
+    """
+
+    def generate(self, *args, **kwargs):
+        message = super().generate(*args, **kwargs)
+        usage = getattr(getattr(message, "raw", None), "usage", None)
+        token_usage = getattr(message, "token_usage", None)
+        if token_usage is not None and usage is not None:
+            cache_read, cache_write = cache_token_counts(usage)
+            message.token_usage = CachedTokenUsage(
+                input_tokens=token_usage.input_tokens,
+                output_tokens=token_usage.output_tokens,
+                cache_read_tokens=cache_read,
+                cache_write_tokens=cache_write,
+            )
+        return message
+
+
 def build_litellm_model(
     *,
     provider: str,
@@ -51,9 +82,9 @@ def build_litellm_model(
     timeout: Optional[float] = None,
     num_retries: Optional[int] = None,
     reasoning_effort: Optional[str] = None,
-) -> LiteLLMModel:
+) -> CachedUsageLiteLLMModel:
     """
-    Build a LiteLLMModel using Maui's provider->envvar convention.
+    Build a CachedUsageLiteLLMModel using Maui's provider->envvar convention.
 
     - model_id_for_llm must be: "{provider_lower}/{configured_model}", except
       for the providers in LITELLM_PROVIDER_PREFIXES ("Google" ->
@@ -141,7 +172,7 @@ def build_litellm_model(
         ):
             sampling = {}
 
-    return LiteLLMModel(
+    return CachedUsageLiteLLMModel(
         model_id=model_id_for_llm,
         api_key=api_key,
         **sampling,

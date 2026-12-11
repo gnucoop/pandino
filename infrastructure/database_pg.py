@@ -159,7 +159,9 @@ def init_db():
             source TEXT,
             embedding_operation_kind TEXT,
             quantity_origin TEXT,
-            cost_origin TEXT
+            cost_origin TEXT,
+            token_input_cache_read INTEGER,
+            token_input_cache_write INTEGER
         );
         CREATE TABLE IF NOT EXISTS costs (
             id SERIAL PRIMARY KEY,
@@ -168,7 +170,9 @@ def init_db():
             start_date_valid TEXT NOT NULL,
             end_date_valid TEXT NOT NULL,
             token_input_cost REAL NOT NULL,
-            token_output_cost REAL NOT NULL
+            token_output_cost REAL NOT NULL,
+            token_input_cache_read_cost REAL,
+            token_input_cache_write_cost REAL
         );
         CREATE TABLE IF NOT EXISTS prompts (
             id SERIAL PRIMARY KEY,
@@ -577,6 +581,8 @@ def _insert_resolved_cost_usage_log(
     embedding_operation_kind: Optional[str] = None,
     quantity_origin: Optional[str] = None,
     cost_origin: Optional[str] = None,
+    token_input_cache_read: Optional[int] = None,
+    token_input_cache_write: Optional[int] = None,
 ) -> int:
     """
     Fixed-intent Usage persistence primitive: inserts a 'logs' row for a
@@ -602,6 +608,8 @@ def _insert_resolved_cost_usage_log(
         embedding_operation_kind=embedding_operation_kind,
         quantity_origin=quantity_origin,
         cost_origin=cost_origin,
+        token_input_cache_read=token_input_cache_read,
+        token_input_cache_write=token_input_cache_write,
     )
     cursor.execute(insert_query, insert_params)
 
@@ -610,6 +618,42 @@ def _insert_resolved_cost_usage_log(
         raise RuntimeError("Failed to retrieve log_id after insert")
 
     return log_id_row[0]
+
+
+def compute_token_cost(
+    *,
+    token_input: int,
+    token_output: int,
+    token_input_cache_read: int,
+    token_input_cache_write: int,
+    token_input_cost: float,
+    token_output_cost: float,
+    token_input_cache_read_cost: Optional[float],
+    token_input_cache_write_cost: Optional[float],
+) -> float:
+    """
+    Monetary cost of one token consumption.
+
+    token_input is the total input; the cache read and cache write counts are
+    parts of it. Each part is priced at its own cost when one is set, and at
+    the normal input cost when it is NULL, so a cost row without cache prices
+    gives exactly input x input cost + output x output cost. The cache counts
+    are capped at the input total, so a provider reporting more cached tokens
+    than input can never make the uncached part negative.
+    """
+    cache_read = min(max(token_input_cache_read, 0), token_input)
+    cache_write = min(max(token_input_cache_write, 0), token_input - cache_read)
+    uncached = token_input - cache_read - cache_write
+
+    read_cost = token_input_cost if token_input_cache_read_cost is None else token_input_cache_read_cost
+    write_cost = token_input_cost if token_input_cache_write_cost is None else token_input_cache_write_cost
+
+    return (
+        uncached * token_input_cost
+        + cache_read * read_cost
+        + cache_write * write_cost
+        + token_output * token_output_cost
+    )
 
 
 def log_token_usage(
@@ -621,10 +665,16 @@ def log_token_usage(
     service: str,
     request_id: str,
     source: Optional[str],
+    token_input_cache_read: Optional[int] = None,
+    token_input_cache_write: Optional[int] = None,
 ) -> int:
     """
     Logs token usage for a user by calculating the cost based on input and output tokens,
     inserts a record into the 'logs' table, and returns the generated log ID.
+
+    token_input is the total input. The part of it read from or written to the
+    provider's prompt cache is priced at the cost row's cache prices when they
+    are set, and as normal input otherwise (see compute_token_cost()).
 
     :param user_id: The ID of the user whose token usage is being logged.
     :param token_input: Number of input tokens used.
@@ -634,6 +684,8 @@ def log_token_usage(
     :param service: The HTTP endpoint that produced this usage.
     :param request_id: The canonical HTTP request id of the request that produced this usage.
     :param source: The persisted client ecosystem of the user that produced this usage, or None.
+    :param token_input_cache_read: Input tokens read from the prompt cache, or None when not reported.
+    :param token_input_cache_write: Input tokens written to the prompt cache, or None when not reported.
     :return: The ID of the inserted log record.
     """
     conn = connect()
@@ -650,8 +702,17 @@ def log_token_usage(
         if not cost_row:
             raise ValueError(f"Cost not found for provider: {provider} and model: {model}")
 
-        token_input_cost, token_output_cost = cost_row
-        cost = (token_input * token_input_cost) + (token_output * token_output_cost)
+        token_input_cost, token_output_cost, cache_read_cost, cache_write_cost = cost_row
+        cost = compute_token_cost(
+            token_input=token_input,
+            token_output=token_output,
+            token_input_cache_read=token_input_cache_read or 0,
+            token_input_cache_write=token_input_cache_write or 0,
+            token_input_cost=token_input_cost,
+            token_output_cost=token_output_cost,
+            token_input_cache_read_cost=cache_read_cost,
+            token_input_cache_write_cost=cache_write_cost,
+        )
 
         log_id = _insert_resolved_cost_usage_log(
             cursor,
@@ -665,6 +726,8 @@ def log_token_usage(
             service,
             request_id,
             source,
+            token_input_cache_read=token_input_cache_read,
+            token_input_cache_write=token_input_cache_write,
         )
 
         conn.commit()
@@ -1026,6 +1089,7 @@ class SchemaChangeResult(Enum):
 _ALLOWED_COLUMN_TYPES: Dict[str, sql.SQL] = {
     "TEXT": sql.SQL("TEXT"),
     "INTEGER": sql.SQL("INTEGER"),
+    "REAL": sql.SQL("REAL"),
 }
 
 
@@ -1328,6 +1392,59 @@ def add_usage_cost_origin_column() -> None:
         print("logs.cost_origin already present, no change needed.")
     else:
         raise RuntimeError("Failed to add logs.cost_origin column.")
+
+
+# The fixed columns of the prompt-cache token accounting change: two counts on
+# 'logs' and two prices on 'costs', all nullable.
+_USAGE_CACHE_TOKEN_COLUMNS = (
+    ("logs", "token_input_cache_read", "INTEGER"),
+    ("logs", "token_input_cache_write", "INTEGER"),
+)
+_COST_CACHE_PRICE_COLUMNS = (
+    ("costs", "token_input_cache_read_cost", "REAL"),
+    ("costs", "token_input_cache_write_cost", "REAL"),
+)
+
+
+def _add_fixed_columns(columns) -> None:
+    """Add each (table, column, type) of a fixed column set; raise if any one fails."""
+    for table_name, column_name, column_type in columns:
+        result = add_column_if_missing(schema, table_name, column_name, column_type)
+        if result == SchemaChangeResult.CHANGED:
+            print(f"{table_name}.{column_name} added.")
+        elif result == SchemaChangeResult.UNCHANGED:
+            print(f"{table_name}.{column_name} already present, no change needed.")
+        else:
+            raise RuntimeError(f"Failed to add {table_name}.{column_name} column.")
+
+
+def add_usage_cache_token_columns() -> None:
+    """
+    Governed, application-owned schema operation for prompt-cache token
+    accounting: adds the nullable 'token_input_cache_read' and
+    'token_input_cache_write' INTEGER columns to 'logs' if they are missing.
+
+    Fixed intent: takes no parameters, so it cannot mutate another table or
+    column. Must run before deploying the code that writes these columns.
+
+    :raises RuntimeError: if a schema change was not committed (FAILED).
+    """
+    _add_fixed_columns(_USAGE_CACHE_TOKEN_COLUMNS)
+
+
+def add_cost_cache_price_columns() -> None:
+    """
+    Governed, application-owned schema operation for prompt-cache token
+    pricing: adds the nullable 'token_input_cache_read_cost' and
+    'token_input_cache_write_cost' REAL columns to 'costs' if they are missing.
+    NULL prices cached tokens as normal input tokens.
+
+    Fixed intent: takes no parameters, so it cannot mutate another table or
+    column. Must run before deploying the code that reads these columns.
+
+    :raises RuntimeError: if a schema change was not committed (FAILED).
+    """
+    _add_fixed_columns(_COST_CACHE_PRICE_COLUMNS)
 
 
 def pgvector_maui_id_exists(table_name: str, maui_id: str) -> bool:
@@ -1939,6 +2056,8 @@ def get_logs_for_admin(
             request_id,
             duration_ms,
             source,
+            token_input_cache_read,
+            token_input_cache_write,
         ) in logs_raw:
             # Formatta la data
             if date and hasattr(date, "strftime"):
@@ -1961,6 +2080,8 @@ def get_logs_for_admin(
                     "request_id": request_id or "N/A",
                     "duration_ms": duration_ms if duration_ms is not None else "N/A",
                     "source": source or "N/A",
+                    "token_input_cache_read": token_input_cache_read,
+                    "token_input_cache_write": token_input_cache_write,
                 }
             )
 
@@ -2275,6 +2396,8 @@ def add_cost(
     token_output_cost: float,
     start_date_valid: str,
     end_date_valid: str,
+    token_input_cache_read_cost: Optional[float] = None,
+    token_input_cache_write_cost: Optional[float] = None,
 ) -> Optional[str]:
     """
     Adds a new cost entry to the 'costs' table.
@@ -2285,6 +2408,8 @@ def add_cost(
     :param token_output_cost: Cost per output token.
     :param start_date_valid: Start date of validity.
     :param end_date_valid: End date of validity.
+    :param token_input_cache_read_cost: Cost per cache-read input token, or None for the input cost.
+    :param token_input_cache_write_cost: Cost per cache-write input token, or None for the input cost.
     :return: None if success, or an error message string if an exception occurs.
     """
     conn = connect()
@@ -2298,6 +2423,8 @@ def add_cost(
             token_output_cost,
             start_date_valid,
             end_date_valid,
+            token_input_cache_read_cost,
+            token_input_cache_write_cost,
         )
         cursor.execute(query, params)
         conn.commit()
@@ -2317,6 +2444,8 @@ def update_cost(
     token_output_cost: float,
     start_date_valid: str,
     end_date_valid: str,
+    token_input_cache_read_cost: Optional[float] = None,
+    token_input_cache_write_cost: Optional[float] = None,
 ) -> Optional[str]:
     """
     Updates a cost entry.
@@ -2328,6 +2457,8 @@ def update_cost(
     :param token_output_cost: New output token cost.
     :param start_date_valid: New start date.
     :param end_date_valid: New end date.
+    :param token_input_cache_read_cost: New cache-read input token cost, or None.
+    :param token_input_cache_write_cost: New cache-write input token cost, or None.
     :return: None if success, or an error message string if an exception occurs.
     """
     conn = connect()
@@ -2342,6 +2473,8 @@ def update_cost(
             token_output_cost,
             start_date_valid,
             end_date_valid,
+            token_input_cache_read_cost,
+            token_input_cache_write_cost,
         )
         cursor.execute(query, params)
         conn.commit()
@@ -2393,7 +2526,7 @@ def get_all_costs():
 
     costs = []
     if costs_raw:
-        for id, model, provider, in_cost, out_cost, start, end in costs_raw:
+        for id, model, provider, in_cost, out_cost, start, end, cache_read_cost, cache_write_cost in costs_raw:
             costs.append(
                 {
                     "id": id,
@@ -2403,6 +2536,8 @@ def get_all_costs():
                     "token_output_cost": out_cost,
                     "start_date_valid": start,
                     "end_date_valid": end,
+                    "token_input_cache_read_cost": cache_read_cost,
+                    "token_input_cache_write_cost": cache_write_cost,
                 }
             )
 
@@ -2425,7 +2560,7 @@ def get_cost_by_id(cost_id: int):
         cost_data = cursor.fetchone()
 
         if cost_data:
-            id, model, provider, in_cost, out_cost, start, end = cost_data
+            id, model, provider, in_cost, out_cost, start, end, cache_read_cost, cache_write_cost = cost_data
             return {
                 "id": id,
                 "model": model,
@@ -2434,6 +2569,8 @@ def get_cost_by_id(cost_id: int):
                 "token_output_cost": out_cost,
                 "start_date_valid": start,
                 "end_date_valid": end,
+                "token_input_cache_read_cost": cache_read_cost,
+                "token_input_cache_write_cost": cache_write_cost,
             }
         return None
 
@@ -2886,6 +3023,12 @@ def print_help():
     )
     print("  add_usage_quantity_origin_column Add the nullable logs.quantity_origin column if missing")
     print("  add_usage_cost_origin_column Add the nullable logs.cost_origin column if missing")
+    print(
+        "  add_usage_cache_token_columns Add the nullable logs.token_input_cache_read/_write columns if missing"
+    )
+    print(
+        "  add_cost_cache_price_columns Add the nullable costs.token_input_cache_read_cost/_write_cost columns if missing"
+    )
 
 
 def _resolve_cli_command(argv: list[str]):
@@ -2936,6 +3079,10 @@ def _resolve_cli_command(argv: list[str]):
         return add_usage_quantity_origin_column
     if command == "add_usage_cost_origin_column" and len(argv) == 2:
         return add_usage_cost_origin_column
+    if command == "add_usage_cache_token_columns" and len(argv) == 2:
+        return add_usage_cache_token_columns
+    if command == "add_cost_cache_price_columns" and len(argv) == 2:
+        return add_cost_cache_price_columns
 
     return None
 

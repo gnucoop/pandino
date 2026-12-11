@@ -169,6 +169,8 @@ def _record_usage(engine, user_email: str, trace_payload: dict[str, Any]) -> boo
         service=_USAGE_SERVICE,
         token_input=token_metrics.get("input") or 0,
         token_output=token_metrics.get("output") or 0,
+        token_input_cache_read=token_metrics.get("cache_read"),
+        token_input_cache_write=token_metrics.get("cache_write"),
     )
 
 

@@ -38,6 +38,7 @@ import datachat.sql_datasource as sql_datasource
 from datachat.sql_datasource import SqlDatasource
 from datachat.sql_prompt import build_sql_addendum
 from datachat.tools.sql_engine_tool import SqlEngineTool
+from llm.cached_usage import sum_cache_tokens
 from llm.litellm_factory import build_litellm_model, code_agent_options
 
 logger = logging.getLogger(__name__)
@@ -238,26 +239,39 @@ class SmolagentsEngineBase:
 
     def _token_usage(self, run_result: Any) -> dict[str, int]:
         """
-        Tokens of the last run, as {"input", "output"}; {} when unknown.
+        Tokens of the last run, as {"input", "output", "cache_read",
+        "cache_write"}; {} when unknown.
 
         A finished run reports them on its result. A run that raised (an
         interrupted or failed one) has no result, but it did call the model:
         smolagents' monitor, reset at each run and updated at every step,
-        still holds what it consumed until then.
+        still holds what it consumed until then, and the agent's memory still
+        holds the steps.
+
+        The cache counts are the part of "input" read from and written to the
+        provider's prompt cache, summed over the same steps (llm.cached_usage).
         """
         if run_result is not None:
             usage = getattr(run_result, "token_usage", None)
+            steps = getattr(run_result, "steps", None)
         else:
             try:
                 usage = self._agent.monitor.get_total_token_counts() if self._agent is not None else None
             except Exception:
                 usage = None
+            steps = getattr(getattr(self._agent, "memory", None), "steps", None)
 
         input_tokens = getattr(usage, "input_tokens", None)
         output_tokens = getattr(usage, "output_tokens", None)
         if not all(isinstance(n, int) and not isinstance(n, bool) for n in (input_tokens, output_tokens)):
             return {}
-        return {"input": input_tokens, "output": output_tokens}
+        cache_read, cache_write = sum_cache_tokens(steps or ())
+        return {
+            "input": input_tokens,
+            "output": output_tokens,
+            "cache_read": cache_read,
+            "cache_write": cache_write,
+        }
 
     def close(self) -> None:
         """Release per-session resources; none by default."""
