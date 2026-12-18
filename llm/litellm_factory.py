@@ -170,9 +170,9 @@ def build_litellm_model(
         extra["reasoning_effort"] = reasoning_effort
         # The Anthropic and OpenAI APIs take only their default temperature (1)
         # while the model thinks, and refuse the call otherwise: leave it unset.
-        if reasoning_effort != "none" and (
-            litellm_prefix == "anthropic" or provider_clean == "OpenAI"
-        ):
+        # Keyed on the routing prefix, so a compatible gateway speaking either
+        # API is covered too: LiteLLM applies the same rule to it.
+        if reasoning_effort != "none" and litellm_prefix in ("anthropic", "openai"):
             sampling = {}
 
     return CachedUsageLiteLLMModel(

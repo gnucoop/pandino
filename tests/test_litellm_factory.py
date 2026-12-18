@@ -232,17 +232,33 @@ def test_reasoning_effort_reaches_the_model_and_keeps_mistral_sampling():
 
 @pytest.mark.parametrize(
     ("provider", "model_name"),
-    [("Anthropic", "claude-sonnet-4-5"), ("OpenAI", "gpt-5")],
+    [
+        ("Anthropic", "claude-sonnet-4-5"),
+        ("OpenAI", "gpt-5"),
+        # A compatible gateway speaks the same API and LiteLLM applies the same
+        # rule to it: the suppression follows the routing prefix, not the name.
+        ("AnthropicCompatible", "claude-sonnet-4-5"),
+        ("OpenAICompatible", "gpt-5"),
+    ],
 )
-def test_thinking_anthropic_and_openai_models_get_no_temperature(provider, model_name):
+def test_thinking_anthropic_and_openai_models_get_no_temperature(
+    no_compatible_env, provider, model_name
+):
+    no_compatible_env.setenv("OPENAI_COMPATIBLE_BASE_URL", "http://llm.internal:8000/v1")
+    no_compatible_env.setenv("ANTHROPIC_COMPATIBLE_BASE_URL", "https://gateway.internal")
+
     model = build_litellm_model(provider=provider, configured_model=model_name, api_key="k", reasoning_effort="high")
     assert "temperature" not in model.kwargs
     assert model.kwargs["reasoning_effort"] == "high"
 
 
-def test_reasoning_effort_none_keeps_the_temperature():
+@pytest.mark.parametrize("provider", ["Anthropic", "OpenAI", "AnthropicCompatible", "OpenAICompatible"])
+def test_reasoning_effort_none_keeps_the_temperature(no_compatible_env, provider):
+    no_compatible_env.setenv("OPENAI_COMPATIBLE_BASE_URL", "http://llm.internal:8000/v1")
+    no_compatible_env.setenv("ANTHROPIC_COMPATIBLE_BASE_URL", "https://gateway.internal")
+
     model = build_litellm_model(
-        provider="Anthropic", configured_model="claude-sonnet-4-5", api_key="k", reasoning_effort="none"
+        provider=provider, configured_model="claude-sonnet-4-5", api_key="k", reasoning_effort="none"
     )
     assert model.kwargs["temperature"] == 0.0
 
