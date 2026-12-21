@@ -27,6 +27,7 @@ they add besides sql_engine (_extra_tools), what a valid final answer is
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
@@ -38,7 +39,9 @@ from datachat.sql_datasource import SqlDatasource
 from datachat.sql_prompt import build_sql_addendum
 from datachat.tools.sql_engine_tool import SqlEngineTool
 from llm.cached_usage import sum_cache_tokens
-from llm.litellm_factory import build_litellm_model
+from llm.litellm_factory import build_litellm_model, code_agent_options
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -52,6 +55,8 @@ class SmolagentsEngineBase:
     _provider: str = field(default="", init=False, repr=False)
     _configured_model: str = field(default="", init=False, repr=False)
     _max_steps: int = field(default=12, init=False, repr=False)
+    # Sent as reasoning_effort on every model call; None sends none (provider default).
+    _reasoning_effort: Optional[str] = field(default=None, init=False, repr=False)
     _instructions: str = field(default="", init=False, repr=False)
 
     _final_answer_checks_supported: bool = field(default=False, init=False, repr=False)
@@ -99,7 +104,7 @@ class SmolagentsEngineBase:
         """Per-session filesystem setup; none by default."""
 
     def _init_config(self) -> None:
-        """Set _provider, _configured_model and _max_steps."""
+        """Set _provider, _configured_model and _max_steps, and _reasoning_effort if any."""
         raise NotImplementedError
 
     def _build_instructions(self, datasource: Optional[SqlDatasource] = None) -> str:
@@ -137,9 +142,18 @@ class SmolagentsEngineBase:
                 provider=self._provider,
                 configured_model=self._configured_model,
                 temperature=0.0,
+                reasoning_effort=self._reasoning_effort,
                 **self._model_options(),
             )
-        except Exception:
+        except Exception as e:
+            # Callers only see a missing model; say why, without the traceback.
+            logger.error(
+                "event=litellm_model_build_failed engine=%s provider=%s model=%s detail=%s",
+                type(self).__name__,
+                self._provider,
+                self._configured_model,
+                e,
+            )
             return None
 
     def _sql_addendum(
@@ -191,6 +205,7 @@ class SmolagentsEngineBase:
             "instructions": instructions,
             "max_steps": self._max_steps,
             "additional_authorized_imports": ["json"],
+            **code_agent_options(model),
         }
         executor = self._executor()
         if executor is not None:

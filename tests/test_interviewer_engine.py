@@ -195,6 +195,18 @@ def test_the_interviewer_keeps_litellm_s_call_defaults():
     assert "num_retries" not in build_model.call_args.kwargs
 
 
+def test_the_interviewer_sends_its_reasoning_effort_only_when_set():
+    for effort in (None, "high"):
+        with patch("datachat.smolagents_base.build_litellm_model", return_value=object()) as build_model, \
+             patch("datachat.smolagents_base.sql_datasource.get_datasource",
+                   return_value=FakeDatasource(tables=["orders"], columns=COLUMNS)), \
+             patch("datachat.smolagents_base.CodeAgent"):
+            InterviewerEngine(
+                api_key="k", user_name="tester", config=make_config(reasoning_effort=effort), lang="ENG"
+            )
+        assert build_model.call_args.kwargs["reasoning_effort"] == effort
+
+
 def test_no_database_means_no_interviewer():
     engine, agent_cls = build_engine(
         datasource=FakeDatasource(tables=["orders"], columns=COLUMNS, raises=operational_error())

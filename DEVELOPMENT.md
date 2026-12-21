@@ -291,18 +291,67 @@ Known direct env reads still exist and are intentional:
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------ |
 | **DB**              | `PGPORT`, `MAUI_SCHEMA`                                                                                                  | `5432`, `public`                                       |
 | **Models**          | `DATACHAT_MODEL/PROVIDER`, `PROMPT_*`, `COMPLETION_*`, `AUDIO_*`, `ASR_MODEL`, `VISION_*`, `COMPARE_DOCS_*`              | see `.env.example` (DeepInfra / Qwen / Gemma defaults) |
+| **Compatible providers** | `OPENAI_COMPATIBLE_BASE_URL`, `OPENAI_COMPATIBLE_API_KEY`, `ANTHROPIC_COMPATIBLE_BASE_URL`, `ANTHROPIC_COMPATIBLE_API_KEY`: the server behind the `OpenAICompatible` / `AnthropicCompatible` provider names. The base URL is required (no fallback to the vendor's API); the key is optional | empty: a missing base URL is logged at startup and raises when the model is built; a missing key sends a placeholder |
+| **Anthropic limits** | `ANTHROPIC_MAX_TOKENS`, for `Anthropic` and `AnthropicCompatible` on both the LangChain and LiteLLM paths; an invalid value is logged and ignored | empty: nothing sent, the limit LangChain or LiteLLM picks for the model |
 | **Token costs**     | `DATACHAT_TOKEN_COST`, `COMPLETION_TOKEN_COST`, `PROMPT_TOKEN_COST`, `AUDIO_FORM_TOKEN_COST`, `COMPARE_DOCS_TOKEN_COST`  | `1`                                                    |
 | **RAG**             | `RAG_TOP_K`, `RAG_MIN_SIM`, `RAG_DEFAULT_NAMESPACE`                                                                      | `3`, `0.5`, `Dino`                                     |
 | **DataChat engine** | `DATACHAT_ENGINE`, `DATACHAT_MAX_STEPS`, `DATACHAT_RATE_LIMIT_PER_MIN`, `DATACHAT_SESSION_TTL_MIN`, `DATACHAT_LOG_LEVEL` | `smolagents`, `12`, `0`, `60`, `INFO`                  |
 | **DataChat SQL**    | `DATACHAT_SQL_ENABLED`, `DATACHAT_DB_PORT/SCHEMA`, `DATACHAT_SQL_MAX_ROWS/MAX_COLUMNS/MAX_CELL_CHARS`, `DATACHAT_SQL_STATEMENT_TIMEOUT_MS`, `DATACHAT_SQL_INCLUDE_VIEWS` (also gates view reflection), `DATACHAT_SQL_ALLOWED_TABLES/DENIED_TABLES` (tables, views and matviews alike), `DATACHAT_SQL_SCHEMA_TTL_S/SCHEMA_MAX_CHARS/SCHEMA_INCLUDE_FKS`, `DATACHAT_SQL_SCHEMA_PROFILE_VALUES/PROFILE_SAMPLE_ROWS/PROFILE_MAX_VALUES/PROFILE_MAX_VALUE_CHARS`, `DATACHAT_SQL_QUOTE_IDENTIFIERS` | `false`, `5432`/`public`, `200`/`25`/`300`, `10000`, `true`, empty, `3600`/`40000`/`true`, `true`/`50`/`3`/`32`, `true` |
 | **Interviewer**     | `INTERVIEWER_PROVIDER/MODEL`, `INTERVIEWER_MAX_STEPS`, `INTERVIEWER_MAX_TURNS`, `INTERVIEWER_MAX_NOTES`, `INTERVIEWER_MIN_QUESTIONS` (clamped 4–10), `INTERVIEWER_TOKEN_COST` | DataChat's provider/model, `15`, `12`, `30`, `4`, `1` |
 | **Analyst**         | `ANALYST_PROVIDER/MODEL` (task and chart agents), `ANALYST_REPORT_PROVIDER/MODEL` (planner and report agents), `ANALYST_PLAN_MAX_STEPS`, `ANALYST_TASK_MAX_STEPS`, `ANALYST_CHART_MAX_STEPS`, `ANALYST_REPORT_MAX_STEPS`, `ANALYST_TASK_RETRIES` (0–3), `ANALYST_MAX_EXTRA_TASKS` (0–5), `ANALYST_MAX_INSIGHTS` (0–50), `ANALYST_SQL_MAX_ROWS`, `ANALYST_DATASET_MAX_ROWS`, `ANALYST_OUTPUT_MAX_CHARS`, `ANALYST_PREVIEW_MAX_CHARS`, `ANALYST_MAX_CHARTS`, `ANALYST_CHART_MAX_POINTS`, `ANALYST_TOKEN_COST` | DataChat's provider/model (planner/report: the analyst's), `12`, `20`, `15`, `12`, `1`, `2`, `12`, `50`, `100000`, `20000`, `1500`, `20`, `500`, `1` |
+| **Reasoning effort** | `DATACHAT_REASONING_EFFORT`, `INTERVIEWER_REASONING_EFFORT`, `ANALYST_REASONING_EFFORT` (task and chart agents), `ANALYST_REPORT_REASONING_EFFORT` (planner and report agents): `none`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`, sent as LiteLLM's `reasoning_effort`; not inherited; see "Reasoning effort" below | empty: nothing sent, the provider's default (DeepSeek V4.1 Flash on Mistral does not reason) |
 | **Auth**            | `AUTH_GATEWAY_URL`, `STRIPE_SK_KEY`                                                                                      | `http://localhost:3000/validate`, `None`               |
 
 `DATACHAT_DB_HOST`, `DATACHAT_DB_NAME`, `DATACHAT_DB_USER` and `DATACHAT_DB_PASSWORD`
 have **no defaults and never fall back to the `PG*` application database**: they are
 required — and the app refuses to start — when `DATACHAT_SQL_ENABLED` is truthy, and
 ignored otherwise. See §11 "SQL datasource".
+
+### Reasoning effort: what is checked, and what is not
+
+The `*_REASONING_EFFORT` settings take one common set of values
+(`none`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`). That set is Maui's own, the
+union of what the providers use; an individual model or provider may accept only
+part of it. Accepting a value here means the setting is well-formed, not that the
+configured model supports it.
+
+When an effort is set, `llm/litellm_factory.py` asks LiteLLM
+(`get_supported_openai_params`) whether that provider and model take the
+`reasoning_effort` **parameter** at all, and raises while the model is being built
+when they do not — so a provider without it (DeepInfra, Groq) stops the agent at
+start-up with the reason logged, instead of failing at every step. The check ends
+there. It establishes parameter support according to LiteLLM's capability
+information; it does not establish that each accepted value works. LiteLLM
+validates some values separately while it builds the request (on Anthropic, for
+instance, `xhigh` and `max` are checked against the model's own capability flags),
+and the provider validates the rest. An effort that passes start-up can still be
+refused on the first call.
+
+LiteLLM also translates and normalises the value into provider semantics rather
+than forwarding it verbatim: a pass-through for some providers, a thinking flag or
+a thinking-token budget for others. Different efforts can therefore produce the
+same request (an adaptive-thinking Anthropic model handles `low`, `medium` and
+`high` alike), and the mapping belongs to the installed LiteLLM version, so a
+dependency upgrade can change what an unchanged setting sends.
+
+With `OpenAICompatible` and `AnthropicCompatible` the capability answer is inferred
+from the routing prefix and the model identifier you configure, never from the
+gateway itself. That identifier is whatever the gateway expects, so the answer need
+not describe the model actually served: a name the `openai` prefix does not
+recognise passes the check whether or not the gateway reasons at all, while a name
+the `anthropic` prefix does not recognise is refused at start-up even when the
+gateway would have accepted it.
+
+Maui keeps no model-capability registry of its own and adds no validation beyond
+the parameter check above: such a registry would go stale with every model release
+and every dependency bump. These are developer-controlled deployment settings, not
+public API input, so choosing efforts the deployed models and endpoints actually
+support is the developer's responsibility. An unsupported configuration surfaces
+either while the model is built or when a request is executed.
+
+Leaving a `*_REASONING_EFFORT` empty keeps the existing behaviour: no
+`reasoning_effort` parameter is added to the request, no capability check runs, and
+the model reasons as its provider decides by default.
 
 ### How to read config inside a route/service
 

@@ -6,7 +6,7 @@ from typing import TypedDict
 from smolagents import CodeAgent
 
 from config import AppConfig
-from llm.litellm_factory import build_litellm_model
+from llm.litellm_factory import build_litellm_model, code_agent_options
 from infrastructure.retriever_tool import RetrieverTool
 from infrastructure.prompt_utils import load_prompt, render_prompt
 from utils.agent_serialization import serialize_runresult
@@ -84,6 +84,7 @@ def run_agentchat(
             model=llm,
             max_steps=5,
             additional_authorized_imports=["json"],
+            **code_agent_options(llm),
         )
 
         user_message = chat[-1]

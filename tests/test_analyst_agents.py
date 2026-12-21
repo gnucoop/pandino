@@ -382,6 +382,24 @@ def test_every_analyst_agent_cuts_and_retries_hung_model_calls(state):
         assert build_model.call_args.kwargs["num_retries"] == 2, engine_cls
 
 
+def test_each_analyst_agent_sends_its_own_reasoning_effort(state):
+    state.tasks["by_country"].status = COMPLETED
+    config = make_config(reasoning_effort="low", report_reasoning_effort="high")
+    engines = [
+        (PlannerAgentEngine, "analyst.planner_agent", {"brief": valid_brief()}, "high"),
+        (TaskAgentEngine, "analyst.task_agent", {"state": state, "task": state.tasks["by_country"]}, "low"),
+        (ChartAgentEngine, "analyst.chart_agent", {"state": state}, "low"),
+        (ReportAgentEngine, "analyst.report_agent", {"state": state}, "high"),
+    ]
+    for engine_cls, module, kwargs, expected in engines:
+        with patch("datachat.smolagents_base.build_litellm_model", return_value=object()) as build_model, \
+             patch("datachat.smolagents_base.sql_datasource.get_datasource",
+                   return_value=FakeDatasource(tables=["orders", "customers"], columns=COLUMNS)), \
+             patch(f"{module}.CodeAgent"):
+            engine_cls(api_key="k", user_name="u@x", config=config, **kwargs)
+        assert build_model.call_args.kwargs["reasoning_effort"] == expected, engine_cls
+
+
 def test_every_analyst_task_ends_with_the_code_step_rule(state):
     state.tasks["by_country"].status = COMPLETED
     engines = [

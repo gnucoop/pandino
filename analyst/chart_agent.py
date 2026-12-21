@@ -45,6 +45,7 @@ from datachat.final_answer_contract import coerce_final_payload, validate_text_o
 from datachat.smolagents_base import SmolagentsEngineBase
 from datachat.sql_datasource import SqlDatasource
 from infrastructure.prompt_utils import load_prompt, render_prompt
+from llm.litellm_factory import code_agent_options
 
 # The owner recorded on the charts and tables this agent saves.
 CHART_TASK_ID = "charts"
@@ -85,6 +86,7 @@ class ChartAgentEngine(AnalystModelOptions, SmolagentsEngineBase):
         self._provider = self.config.provider
         self._configured_model = self.config.model
         self._max_steps = self.config.chart_max_steps
+        self._reasoning_effort = self.config.reasoning_effort
 
     def _build_instructions(self, datasource: Optional[SqlDatasource] = None) -> str:
         template = load_prompt(ANALYST_CHART_SYSTEM_TITLE, default_text=ANALYST_CHART_SYSTEM_DEFAULT)
@@ -132,6 +134,7 @@ class ChartAgentEngine(AnalystModelOptions, SmolagentsEngineBase):
     def _build_agent(self, model: LiteLLMModel, instructions: str) -> Optional[CodeAgent]:
         self._final_answer_checks_supported = True
         return CodeAgent(
+            **code_agent_options(model),
             tools=[*self._extra_tools(), *self._sql_tools(self._sql_datasource)],
             model=model,
             instructions=instructions,

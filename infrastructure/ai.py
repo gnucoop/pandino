@@ -3,6 +3,11 @@ import os
 import requests
 import base64
 from dotenv import load_dotenv
+from config import (
+    COMPATIBLE_PROVIDER_NO_KEY,
+    anthropic_max_tokens,
+    resolve_compatible_base_url,
+)
 from infrastructure.prompt_utils import load_prompt, render_prompt
 from typing import Optional, TypedDict
 from pydantic import SecretStr
@@ -25,6 +30,17 @@ from infrastructure.embedding_capture import DeepInfraAccountingEmbeddings
 load_dotenv()  # Load environment variables from .env file
 
 logger = logging.getLogger(__name__)
+
+
+def _anthropic_max_tokens_kwarg() -> dict:
+    """
+    ``{"max_tokens": n}`` when ANTHROPIC_MAX_TOKENS pins a limit, else ``{}``.
+
+    Empty on purpose rather than ``max_tokens=None``: ChatAnthropic reads the
+    model's own maximum output when the argument is absent.
+    """
+    max_tokens = anthropic_max_tokens()
+    return {} if max_tokens is None else {"max_tokens": max_tokens}
 
 
 def choose_llm(
@@ -95,11 +111,13 @@ def choose_llm(
             api_key=SecretStr(api_key or os.getenv("MISTRAL_API_KEY") or ""),
         )
     elif llm_type == "Anthropic":
+        logger.info("event=llm_seed_param_unsupported")
         return ChatAnthropic(
             model_name=model,
             temperature=temperature,
             api_key=SecretStr(api_key or os.getenv("ANTHROPIC_API_KEY") or ""),
-            model_kwargs={"seed": seed},
+            # Anthropic's API has no seed parameter: sending one is refused.
+            **_anthropic_max_tokens_kwarg(),
             stop=None,
             timeout=None,
         )
@@ -117,6 +135,34 @@ def choose_llm(
             seed=seed,
             base_url="https://openrouter.ai/api/v1",
             api_key=SecretStr(api_key or os.getenv("OPENROUTER_API_KEY") or ""),
+        )
+    elif llm_type == "OpenAICompatible":
+        # No fallback to api.openai.com: a missing base URL raises.
+        return ChatOpenAI(
+            model=model,
+            temperature=temperature,
+            seed=seed,
+            base_url=base_url or resolve_compatible_base_url(llm_type),
+            api_key=SecretStr(
+                api_key
+                or os.getenv("OPENAI_COMPATIBLE_API_KEY")
+                or COMPATIBLE_PROVIDER_NO_KEY
+            ),
+        )
+    elif llm_type == "AnthropicCompatible":
+        # No fallback to api.anthropic.com: a missing base URL raises.
+        return ChatAnthropic(
+            model_name=model,
+            temperature=temperature,
+            base_url=base_url or resolve_compatible_base_url(llm_type),
+            api_key=SecretStr(
+                api_key
+                or os.getenv("ANTHROPIC_COMPATIBLE_API_KEY")
+                or COMPATIBLE_PROVIDER_NO_KEY
+            ),
+            **_anthropic_max_tokens_kwarg(),
+            stop=None,
+            timeout=None,
         )
     elif llm_type == "Ollama":
         return ChatOpenAI(

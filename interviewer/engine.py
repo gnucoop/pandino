@@ -149,6 +149,7 @@ class InterviewerEngine(SmolagentsEngineBase):
         self._provider = self.config.provider
         self._configured_model = self.config.model
         self._max_steps = self.config.max_steps
+        self._reasoning_effort = self.config.reasoning_effort
 
     def _build_instructions(self, datasource: Optional[SqlDatasource] = None) -> str:
         template = load_prompt(INTERVIEWER_SYSTEM_TITLE, default_text=INTERVIEWER_SYSTEM_DEFAULT)
